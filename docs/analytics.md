@@ -6,10 +6,10 @@ Umami на stats.voronin.app рахує перегляди й події без 
 
 | Сервіс | `data-website-id` | Що підключати |
 | --- | --- | --- |
-| voronin.app | `{voronin.app}` | перегляди, `project-open` |
-| dnd.voronin.app | `{dnd.voronin.app}` | перегляди (довідник і SPA), події майстра, PDF, поширення, пошук |
-| homebrew.voronin.app | `{homebrew.voronin.app}` | перегляди, `entry-create`, `entry-publish`, `library-add` |
-| lol.voronin.app | `{lol.voronin.app}` | лише головна |
+| voronin.app | `21c77133-09c3-41dd-9496-38161c3b5c16` | перегляди, `project-open` |
+| dnd.voronin.app | `0daa3a42-deef-4b01-ab3c-39855abe2c78` | перегляди (довідник і SPA), події майстра, PDF, поширення, пошук |
+| homebrew.voronin.app | `b9191e6d-0305-4532-a5d7-817fa5d4a000` | перегляди, `entry-create`, `entry-publish`, `library-add` |
+| lol.voronin.app | `0f8493d5-eead-43d3-bd2b-dfa3ff516c61` | лише головна |
 | id.voronin.app, media | — | без скрипта: лише серверні лічильники (`/metrics`) |
 
 Ідентифікатори не секретні (вони стоять у HTML кожної сторінки). Їх створює stats-janitor; новий сервіс — рядок у `STATS_UMAMI_SITES` у `deploy/compose.yml` і в цій таблиці.
