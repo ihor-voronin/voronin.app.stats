@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 DS = {"type": "prometheus", "uid": "vm"}
+# Umami's tables in PostgreSQL (schema umami), read as stats_app: grafana/provisioning/datasources.
+UMAMI = {"type": "grafana-postgresql-datasource", "uid": "umami"}
 
 # voronin.app.brand css/tokens.css (dark theme).
 OK, WARN, DANGER, ACCENT, MUTED = "#6fd39b", "#f2c46d", "#ff8f8a", "#6ad7e5", "#8e9ab0"
@@ -187,6 +189,44 @@ def bars(
             "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
         },
     }
+
+
+def sql(raw: str, fmt: str = "table", ref: str = "A") -> dict[str, Any]:
+    return {"datasource": UMAMI, "refId": ref, "rawSql": raw, "format": fmt, "rawQuery": True, "editorMode": "code"}
+
+
+def on_umami(panel: dict[str, Any], *queries: str, fmt: str = "table") -> dict[str, Any]:
+    """The same panel, reading Umami's tables with SQL instead of VictoriaMetrics."""
+    panel["datasource"] = UMAMI
+    panel["targets"] = [sql(raw, fmt, chr(ord("A") + i)) for i, raw in enumerate(queries)]
+    return panel
+
+
+def table(title: str, raw: str, *, description: str = "", count_field: str | None = None) -> dict[str, Any]:
+    overrides = []
+    if count_field:  # the main number as a bar, so the top of the list reads at a glance
+        overrides.append(
+            {
+                "matcher": {"id": "byName", "options": count_field},
+                "properties": [
+                    {
+                        "id": "custom.cellOptions",
+                        "value": {"type": "gauge", "mode": "basic", "valueDisplayMode": "text"},
+                    },
+                    {"id": "color", "value": {"mode": "fixed", "fixedColor": ACCENT}},
+                ],
+            }
+        )
+    return on_umami(
+        {
+            "type": "table",
+            "title": title,
+            "description": description,
+            "fieldConfig": {"defaults": {"custom": {"align": "auto"}, "noValue": "—"}, "overrides": overrides},
+            "options": {"showHeader": True, "cellHeight": "sm", "footer": {"show": False}},
+        },
+        raw,
+    )
 
 
 def row(title: str, *, repeat: str | None = None) -> dict[str, Any]:
@@ -388,6 +428,15 @@ def overview() -> Dashboard:
         6,
         4,
     )
+    for title, raw in (
+        ("Відвідувачі сьогодні", f"SELECT count(DISTINCT session_id) FROM umami.website_event WHERE {TODAY}"),
+        ("Перегляди сьогодні", f"SELECT count(*) FROM umami.website_event WHERE {TODAY} AND event_type = 1"),
+        (
+            "Зараз на сайтах",
+            "SELECT count(DISTINCT session_id) FROM umami.website_event WHERE created_at > now() - interval '5 minutes'",
+        ),
+    ):
+        d.add(number(title, raw, description="Усі сайти з аналітикою; «сьогодні» — за Києвом."), 8, 4)
     d.add(
         timeseries(
             "Запити за проєктами",
@@ -896,7 +945,198 @@ def projects() -> Dashboard:
     return d
 
 
-DASHBOARDS = (overview, vps, projects)
+# --- Аналітика -------------------------------------------------------------------------------
+
+# Every query keeps to the chosen websites and the dashboard's time range.
+SITES = "website_id::text IN (${website:singlequote})"
+
+
+def where(alias: str = "", *, events: bool = True) -> str:
+    a = f"{alias}." if alias else ""
+    return f"{a}{SITES} AND $__timeFilter({a}created_at)" if events else f"{a}{SITES}"
+
+
+# Today in Kyiv, whatever the dashboard's range: the «Огляд» tiles.
+TODAY = "created_at >= date_trunc('day', now() AT TIME ZONE 'Europe/Kyiv') AT TIME ZONE 'Europe/Kyiv'"
+EV = "FROM umami.website_event e"
+
+
+def number(title: str, raw: str, *, decimals: int = 0, description: str = "", thresholds=None) -> dict[str, Any]:
+    panel = stat(title, "", decimals=decimals, thresholds=thresholds or steps((None, ACCENT)), description=description)
+    return on_umami(panel, raw)
+
+
+def analytics() -> Dashboard:
+    d = Dashboard(
+        "analytics",
+        "Аналітика",
+        "1m",
+        "now/d",
+        "Umami: перегляди, відвідувачі, джерела, сторінки, пристрої й події сайтів без cookies"
+        " (voronin.app.brand docs/guide/analytics.md). Зберігається рік.",
+        variables=[
+            {
+                "type": "query",
+                "name": "website",
+                "label": "Сайт",
+                "datasource": UMAMI,
+                "query": "SELECT domain AS __text, website_id::text AS __value FROM umami.website"
+                " WHERE deleted_at IS NULL ORDER BY domain",
+                "definition": "Umami websites",
+                "refresh": 1,
+                "multi": True,
+                "includeAll": True,
+                "current": {"text": ["All"], "value": ["$__all"]},
+            }
+        ],
+    )
+    w = where("e")
+    d.add(number("Відвідувачі", f"SELECT count(DISTINCT session_id) {EV} WHERE {w}"), 4, 4)
+    d.add(number("Перегляди", f"SELECT count(*) {EV} WHERE {w} AND event_type = 1"), 4, 4)
+    d.add(number("Візити", f"SELECT count(DISTINCT visit_id) {EV} WHERE {w}"), 4, 4)
+    d.add(
+        number(
+            "Переглядів на візит",
+            "SELECT count(*) FILTER (WHERE event_type = 1)::numeric / nullif(count(DISTINCT visit_id), 0)"
+            f" {EV} WHERE {w}",
+            decimals=1,
+        ),
+        4,
+        4,
+    )
+    d.add(number("Подій", f"SELECT count(*) {EV} WHERE {w} AND event_type = 2"), 4, 4)
+    d.add(
+        number(
+            "Зараз на сайті",
+            f"SELECT count(DISTINCT session_id) {EV} WHERE {where('e', events=False)}"
+            " AND e.created_at > now() - interval '5 minutes'",
+            description="Відвідувачі за останні 5 хвилин.",
+            thresholds=steps((None, MUTED), (1, OK)),
+        ),
+        4,
+        4,
+    )
+    series = timeseries("Перегляди й відвідувачі", [], min=0, fill=20)
+    series["interval"] = "1h"
+    d.add(
+        on_umami(
+            series,
+            'SELECT $__timeGroupAlias(created_at, $__interval, 0), count(*) FILTER (WHERE event_type = 1) AS "Перегляди",'
+            f' count(DISTINCT session_id) AS "Відвідувачі" {EV} WHERE {w} GROUP BY 1 ORDER BY 1',
+            fmt="time_series",
+        ),
+        16,
+        8,
+    )
+    d.add(
+        table(
+            "За сайтами",
+            'SELECT w.domain AS "Сайт", count(DISTINCT e.session_id) AS "Відвідувачі",'
+            f' count(*) FILTER (WHERE e.event_type = 1) AS "Перегляди" {EV} JOIN umami.website w USING (website_id)'
+            f" WHERE {w} GROUP BY 1 ORDER BY 2 DESC",
+            count_field="Відвідувачі",
+        ),
+        8,
+        8,
+    )
+
+    d.add(row("Сторінки і джерела"))
+    d.add(
+        table(
+            "Сторінки",
+            'SELECT e.hostname || e.url_path AS "Сторінка", count(*) AS "Перегляди",'
+            f' count(DISTINCT e.session_id) AS "Відвідувачі" {EV} WHERE {w} AND e.event_type = 1'
+            " GROUP BY 1 ORDER BY 2 DESC LIMIT 25",
+            count_field="Перегляди",
+        ),
+        12,
+        10,
+    )
+    d.add(
+        table(
+            "Джерела",
+            "SELECT coalesce(nullif(e.referrer_domain, ''), '(напряму)') AS \"Звідки\","
+            f' count(DISTINCT e.session_id) AS "Відвідувачі" {EV} WHERE {w} AND e.event_type = 1'
+            " GROUP BY 1 ORDER BY 2 DESC LIMIT 25",
+            count_field="Відвідувачі",
+            description="Домен сторінки, з якої прийшли; без шляху й параметрів.",
+        ),
+        12,
+        10,
+    )
+
+    d.add(row("Відвідувачі"))
+    for title, column in (("Пристрої", "device"), ("Браузери", "browser"), ("Системи", "os"), ("Країни", "country")):
+        d.add(
+            table(
+                title,
+                f'SELECT coalesce(s.{column}, \'—\') AS "{title}", count(DISTINCT s.session_id) AS "Відвідувачі"'
+                f" {EV} JOIN umami.session s USING (session_id) WHERE {w} GROUP BY 1 ORDER BY 2 DESC LIMIT 15",
+                count_field="Відвідувачі",
+            ),
+            6,
+            8,
+        )
+
+    d.add(row("Події"))
+    d.add(
+        table(
+            "Події",
+            'SELECT e.event_name AS "Подія", count(*) AS "Разів", count(DISTINCT e.visit_id) AS "Візитів"'
+            f" {EV} WHERE {w} AND e.event_type = 2 GROUP BY 1 ORDER BY 2 DESC",
+            count_field="Разів",
+            description="Події з таблиці voronin.app.brand analytics.md (наприклад, wizard-step, pdf-export).",
+        ),
+        8,
+        9,
+    )
+    d.add(
+        table(
+            "Властивості подій",
+            'SELECT e.event_name AS "Подія", d.data_key AS "Властивість",'
+            ' coalesce(d.string_value, d.number_value::text, d.date_value::text) AS "Значення", count(*) AS "Разів"'
+            " FROM umami.event_data d JOIN umami.website_event e ON e.event_id = d.website_event_id"
+            f" WHERE {where('d')} GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC LIMIT 50",
+            count_field="Разів",
+        ),
+        10,
+        9,
+    )
+    funnel = bars(
+        "Майстер dnd: до якого кроку доходять",
+        [],
+        thresholds=steps((None, ACCENT)),
+        description="Візити, що дійшли до кроку майстра персонажа (подія wizard-step, властивість step).",
+    )
+    funnel["options"]["reduceOptions"] = {"calcs": [], "fields": "", "values": True}
+    d.add(
+        on_umami(
+            funnel,
+            'SELECT d.string_value AS "Крок", count(DISTINCT e.visit_id) AS "Візитів"'
+            " FROM umami.event_data d JOIN umami.website_event e ON e.event_id = d.website_event_id"
+            f" WHERE {where('d')} AND e.event_name = 'wizard-step' AND d.data_key = 'step'"
+            " GROUP BY 1 ORDER BY 2 DESC",
+        ),
+        6,
+        9,
+    )
+
+    d.add(row("Останні події"))
+    d.add(
+        table(
+            "Останні 30 подій",
+            'SELECT e.created_at AS "Час", e.hostname AS "Сайт",'
+            " CASE e.event_type WHEN 1 THEN 'перегляд' ELSE e.event_name END AS \"Подія\","
+            ' e.url_path AS "Сторінка", s.device AS "Пристрій", s.country AS "Країна"'
+            f" {EV} LEFT JOIN umami.session s USING (session_id) WHERE {w} ORDER BY e.created_at DESC LIMIT 30",
+        ),
+        24,
+        10,
+    )
+    return d
+
+
+DASHBOARDS = (overview, vps, projects, analytics)
 
 
 def build(out: Path) -> list[Path]:

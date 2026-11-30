@@ -8,11 +8,12 @@ container = "stats-grafana" # the one whose health decides the deploy
 health_url = "https://stats.voronin.app/healthz" # Caddy: "ok", no Grafana version
 server = "deploy/secrets/server.toml"        # host, user, port
 ssh_key = "deploy/secrets/ssh/deploy_ed25519" # this project's own deploy key
-# No migrate step: Grafana keeps its SQLite on its own volume; Umami and GlitchTip (stages 3–4)
-# migrate their own schemas on start.
+# No migrate step: Grafana keeps its SQLite on its own volume; Umami (schema umami) and later
+# GlitchTip migrate their own schemas on start, as the owner role.
 
 [files] # → /opt/stats/<name>, mode 600
 ".env" = "deploy/secrets/prod.env"             # compose interpolation: Grafana admin, OIDC client
 "database.env" = "deploy/secrets/database.env" # STATS_DATABASE_URL (stats_app, pg_monitor)
 "scrape.yml" = "deploy/scrape.yml"
 "blackbox.yml" = "deploy/blackbox.yml"
+"umami.env" = "deploy/secrets/umami.env"       # Umami's owner URL and APP_SECRET (scripts/umami_env.py)
