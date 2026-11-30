@@ -64,6 +64,8 @@ def test_dashboards_and_data_source_are_provisioned(grafana):
     assert {"overview", "vps", "projects", "analytics", "errors"} <= uids
     sources = api(grafana, "/api/datasources")
     assert sorted((s["uid"], s["type"]) for s in sources) == [
+        ("ga", "blackcowmoo-googleanalytics-datasource"),
+        ("sentry", "grafana-sentry-datasource"),
         ("statsdb", "grafana-postgresql-datasource"),
         ("vm", "prometheus"),
     ]
