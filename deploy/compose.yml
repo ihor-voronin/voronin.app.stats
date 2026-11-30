@@ -54,6 +54,8 @@ services:
       - -retentionPeriod=30d
       - -promscrape.config=/etc/vm/scrape.yml
       - -promscrape.config.strictParse
+      # A deploy rewrites /opt/stats/scrape.yml but doesn't recreate this container: reread it.
+      - -promscrape.configCheckInterval=30s
       # Real time: show the newest 5 s points instead of hiding the last 30 s (the default).
       - -search.latencyOffset=5s
       - -memory.allowedPercent=50
