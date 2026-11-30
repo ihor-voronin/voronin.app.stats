@@ -11,6 +11,8 @@
 #   stats-janitor   this image again: /opt/<slug> sizes, container health and restarts → textfile;
 #                   Umami's admin, websites and grants; deletes analytics older than a year
 #   stats-umami     Umami: web analytics without cookies; only /script.js and /api/send are public
+#   stats-glitchtip GlitchTip: errors from the services' Sentry SDKs, scrubbed; the ingest is public,
+#                   its UI at /errors/ only behind a Grafana session (deploy/site.caddy)
 #
 # The memory budget is docs/plan.md § Memory: every service has a mem_limit (tests check it).
 name: stats
@@ -164,9 +166,10 @@ services:
     container_name: stats-janitor
     user: "0" # reads the Docker socket and du of every /opt/<slug>
     entrypoint: ["/usr/local/bin/stats-janitor"]
-    env_file: [umami.env] # DATABASE_URL (owner): grants and the yearly deletion
+    env_file: [umami.env] # DATABASE_URL (owner): grants, DSNs and the yearly deletion
     environment:
       STATS_UMAMI_ADMIN_PASSWORD: ${STATS_UMAMI_ADMIN_PASSWORD:?}
+      STATS_GLITCHTIP_DSN_BASE: https://stats.voronin.app/errors
       # A website in Umami for every service where analytics is allowed (voronin.app.brand
       # docs/guide/analytics.md); id.voronin.app and media have none.
       STATS_UMAMI_SITES: voronin.app dnd.voronin.app homebrew.voronin.app lol.voronin.app
@@ -196,6 +199,51 @@ services:
     mem_limit: 320m
     logging: *logging
     networks: [edge, pg, stats] # edge: Caddy → /script.js, /api/send; stats: stats-janitor
+    restart: unless-stopped
+
+  stats-glitchtip:
+    image: glitchtip/glitchtip:7.0.0
+    container_name: stats-glitchtip
+    user: "0" # only to read its root-only files; glitchtip/start.sh drops to the image's user
+    entrypoint: ["/bin/sh", "/stats/start.sh"]
+    env_file: [glitchtip.env] # DATABASE_URL (owner; schema glitchtip by the role's search_path)
+    environment:
+      GLITCHTIP_DOMAIN: https://stats.voronin.app
+      BASE_PATH: /errors # UI, API and ingest under stats.voronin.app/errors/
+      ALLOWED_HOSTS: stats.voronin.app,stats-glitchtip,localhost,127.0.0.1
+      CSRF_TRUSTED_ORIGINS: https://stats.voronin.app
+      SECRET_KEY: ${STATS_GLITCHTIP_SECRET_KEY:?}
+      DJANGO_SUPERUSER_EMAIL: admin@stats.voronin.app
+      DJANGO_SUPERUSER_PASSWORD: ${STATS_GLITCHTIP_ADMIN_PASSWORD:?}
+      # A project per service part; their DSNs land in the textfile (stats-janitor).
+      STATS_GLITCHTIP_PROJECTS: dnd-api dnd-web homebrew-api homebrew-web lol id-bridge home
+      ENABLE_USER_REGISTRATION: "False"
+      ENABLE_SOCIAL_APPS_USER_REGISTRATION: "False"
+      ENABLE_ORGANIZATION_CREATION: "False"
+      GLITCHTIP_RETENTION_DAYS: "90" # the brief: errors for 90 days
+      DEFAULT_FROM_EMAIL: stats@voronin.app
+      EMAIL_URL: consolemail:// # no mail: alerts go to Telegram from Grafana (stage 5)
+      # Small: no Valkey (its queue, cache and sessions live in Postgres), no logs or uptime
+      # features, one server process, a pool of 4 (the owner role's CONNECTION LIMIT, plan).
+      VALKEY_URL: ""
+      GLITCHTIP_ENABLE_LOGS: "False"
+      GLITCHTIP_ENABLE_UPTIME: "False"
+      GRANIAN_WORKERS: "1"
+      VTASKS_CONCURRENCY: "4"
+      DATABASE_POOL_MAX_SIZE: "4"
+      LOG_LEVEL: WARNING
+    volumes:
+      - ./glitchtip-start.sh:/stats/start.sh:ro
+      - ./glitchtip-bootstrap.py:/stats/bootstrap.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_health/', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 8
+      start_period: 120s # migrations and partitions on the first start
+    mem_limit: 384m
+    logging: *logging
+    networks: [edge, pg]
     restart: unless-stopped
 
 volumes:

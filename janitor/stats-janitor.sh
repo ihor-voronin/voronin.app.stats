@@ -8,6 +8,9 @@
 #               of the seeded one, a website for every domain in STATS_UMAMI_SITES (their ids
 #               go to the textfile), and SELECT for stats_app on the tables Grafana reads
 #   daily       Umami data older than a year is deleted (voronin.app.brand analytics.md)
+#   GlitchTip (stage 4), once its tables exist and then hourly: SELECT for stats_app on the
+#               tables Grafana reads, and every project's DSN into the textfile
+#               (GlitchTip deletes its own data after GLITCHTIP_RETENTION_DAYS)
 #
 # Files appear atomically (write, then rename) in /textfile = /opt/stats/textfile on the host,
 # which stats-node reads. Metric names start with stats_; `slug` is the container name up to
@@ -118,6 +121,31 @@ umami() {
   [ -z "$PG_URL" ] || psql "$PG_URL" -qAt -v ON_ERROR_STOP=1 -c "$UMAMI_GRANTS" >/dev/null
 }
 
+# Grafana's «Помилки»: issues, their counts and latest events (scrubbed before storing), the
+# projects and releases. Partitioned tables: SELECT on the parent covers every partition.
+GLITCHTIP_GRANTS="GRANT USAGE ON SCHEMA glitchtip TO stats_app;
+GRANT SELECT ON glitchtip.issue_events_issue, glitchtip.issue_events_issueindex,
+  glitchtip.issue_events_issueevent, glitchtip.projects_project, glitchtip.releases_release,
+  glitchtip.projects_issueeventprojecthourlystatistic TO stats_app;"
+
+glitchtip() {
+  [ -n "$PG_URL" ] || return 0
+  ready=$(psql "$PG_URL" -qAt -c "SELECT to_regclass('glitchtip.projects_projectkey') IS NOT NULL") || return 1
+  [ "$ready" = t ] || return 1
+  psql "$PG_URL" -qAt -v ON_ERROR_STOP=1 -c "$GLITCHTIP_GRANTS" >/dev/null || return 1
+  {
+    echo "# HELP stats_glitchtip_project A GlitchTip project and its DSN (the Sentry SDK's dsn)."
+    echo "# TYPE stats_glitchtip_project gauge"
+    psql "$PG_URL" -qAt -F ' ' -c "SELECT DISTINCT ON (p.id) p.slug, replace(k.public_key::text, '-', ''), p.id
+      FROM glitchtip.projects_project p JOIN glitchtip.projects_projectkey k ON k.project_id = p.id AND k.is_active
+      WHERE NOT p.is_deleted ORDER BY p.id, k.id" |
+      while read -r slug key id; do
+        base=${STATS_GLITCHTIP_DSN_BASE:-https://stats.voronin.app/errors}
+        echo "stats_glitchtip_project{project=\"$slug\",dsn=\"${base%%://*}://$key@${base#*://}/$id\"} 1"
+      done
+  } | write glitchtip
+}
+
 retention() {
   [ -n "$PG_URL" ] || return 0
   psql "$PG_URL" -qAt -v ON_ERROR_STOP=1 >/dev/null <<'SQL' || return 1
@@ -143,6 +171,7 @@ SQL
 [ "${1:-}" = "once" ] && { containers && disk; exit; }
 
 tick=0
+glitchtip_ok=0
 umami_ok=0
 retention_ok=0
 while :; do
@@ -154,6 +183,9 @@ while :; do
   fi
   if [ "$umami_ok" -eq 1 ] && { [ "$retention_ok" -eq 0 ] || [ $((tick % RETENTION_EVERY)) -eq 0 ]; }; then
     if retention; then retention_ok=1; else echo "stats-janitor: Umami retention failed" >&2; fi
+  fi
+  if [ "$glitchtip_ok" -eq 0 ] || [ $((tick % UMAMI_EVERY)) -eq 0 ]; then
+    if glitchtip; then glitchtip_ok=1; elif [ "$glitchtip_ok" -eq 1 ]; then echo "stats-janitor: GlitchTip setup failed" >&2; fi
   fi
   tick=$((tick + 1))
   sleep "$INTERVAL"
