@@ -191,7 +191,15 @@ services:
       STATS_GRAFANA_ADMIN_PASSWORD: ${STATS_GRAFANA_ADMIN_PASSWORD:?}
       PYTHONUNBUFFERED: "1"
     volumes:
-      - board:/state # today's message id, so a restart edits it instead of sending another
+      - board:/state # today's message id and the alert messages, kept across restarts
+    # Grafana's alerts arrive at :8080/grafana (stats network only); the rule «stats-board не
+    # працює» watches this health and goes to Telegram directly (grafana/alerting.py).
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 10s
     depends_on: [stats-grafana]
     mem_limit: 48m
     logging: *logging

@@ -88,6 +88,6 @@ def test_alerting_is_provisioned(grafana):
     rules = api(grafana, "/api/v1/provisioning/alert-rules")
     assert {"site-down", "disk", "backup-stale", "sentry-errors"} <= {r["uid"] for r in rules}
     points = api(grafana, "/api/v1/provisioning/contact-points")
-    assert {p["name"] for p in points} >= {"telegram", "telegram-once"}
+    assert {p["name"] for p in points} >= {"stats-board", "telegram-direct"}
     policy = api(grafana, "/api/v1/provisioning/policies")
-    assert policy["receiver"] == "telegram" and policy["repeat_interval"] == "4h"
+    assert policy["receiver"] == "stats-board" and policy["repeat_interval"] == "4h"

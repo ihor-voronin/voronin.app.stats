@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """stats-board: the pinned status of voronin.app in the owner's Telegram chat.
 
+It also delivers Grafana's alerts (a webhook on :8080): one message per alert, deleted once the
+alert resolves, so the chat holds only what is wrong now.
+
 Every minute it gathers the state (VictoriaMetrics; Grafana for alerts, GA4 and Sentry, every
 5 minutes for the two SaaS) and edits one message of @voronin_stats_bot in place. At 05:00 Kyiv
 it sends a fresh one, pins it and deletes yesterday's. Telegram's own HTML only (no CSS), so the
@@ -20,11 +23,13 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -397,6 +402,11 @@ class Telegram:
         )  # fmt: skip
         return msg["message_id"]
 
+    def notify(self, text: str) -> int:
+        """An alert: with sound (Grafana's night quiet hours already held warnings back)."""
+        msg = self.call("sendMessage", text=text, parse_mode="HTML", link_preview_options={"is_disabled": True})
+        return msg["message_id"]
+
     def edit(self, message_id: int, text: str) -> None:
         try:
             self.call(
@@ -417,6 +427,83 @@ class Telegram:
             log.info("delete %s: %s", message_id, exc.description)
             with contextlib.suppress(TelegramError):
                 self.call("unpinChatMessage", message_id=message_id)
+
+
+# --- Alerts: Grafana's webhook → one message per alert, deleted once it resolves ------------------
+
+REMIND_AFTER = 3.5 * 3600  # Grafana repeats a firing alert every 4 h: then the message is re-sent
+
+
+def alert_text(alert: dict[str, Any]) -> str:
+    labels, notes = alert.get("labels", {}), alert.get("annotations", {})
+    rule = labels.get("rulename") or labels.get("alertname", "")
+    summary = notes.get("summary") or f"{rule}: немає даних або запит не вдався"
+    dot = "🔴" if labels.get("severity") == "critical" else "🟠"
+    link = notes.get("link")
+    text = f"{dot} {html.escape(summary, quote=False)}"
+    return text + (f' · <a href="{html.escape(link)}">панель</a>' if link else "")
+
+
+class Alerts:
+    """Remembers which message tells about which alert (Grafana's fingerprint), in /state."""
+
+    def __init__(self, tg: Telegram, path: Path) -> None:
+        self.tg, self.path = tg, path
+        self.lock = threading.Lock()
+        self.sent: dict[str, dict[str, float]] = load(path)
+
+    def handle(self, payload: dict[str, Any], now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self.lock:
+            for alert in payload.get("alerts", []):
+                fp = alert.get("fingerprint") or json.dumps(alert.get("labels", {}), sort_keys=True)
+                known = self.sent.get(fp)
+                if alert.get("status") == "resolved":
+                    if known is None:
+                        continue
+                    del self.sent[fp]
+                    # Sentry's alert passes with its 15-minute window: what broke stays readable.
+                    if alert.get("labels", {}).get("resolve") != "silent":
+                        self.tg.delete(int(known["id"]))
+                    continue
+                if known and now - known["at"] < REMIND_AFTER:
+                    continue  # the group got a new member: this one is already in the chat
+                message_id = self.tg.notify(alert_text(alert))
+                if known:
+                    self.tg.delete(int(known["id"]))  # the reminder replaces the old message
+                self.sent[fp] = {"id": message_id, "at": now}
+            save(self.path, self.sent)
+
+
+def serve(alerts: Alerts, wake: threading.Event, port: int = 8080) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path != "/grafana":
+                self.send_error(404)
+                return
+            try:
+                payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                alerts.handle(payload)
+                wake.set()  # the pinned status shows the change right away
+                self.send_response(200)
+            except TelegramError as exc:
+                log.warning("alert to telegram: %s", exc.description)
+                self.send_response(502)  # Grafana retries
+            except Exception:
+                log.exception("alert webhook")
+                self.send_response(500)
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200 if self.path == "/healthz" else 404)
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 # --- The loop -------------------------------------------------------------------------------------
@@ -472,6 +559,8 @@ def main() -> None:
     )
     path = Path(os.environ.get("STATS_BOARD_STATE", "/state/board.json"))
     state = load(path)
+    wake = threading.Event()
+    serve(Alerts(tg, path.with_name("alerts.json")), wake)
     last: Snapshot | None = None
     minute = 0
     while True:
@@ -489,8 +578,9 @@ def main() -> None:
         except Exception:  # never a crash loop: log it and try again next minute
             log.exception("tick failed")
         minute += 1
-        # On the minute: the next update lands as the clock in the message turns over.
-        time.sleep(max(1.0, 60 - (time.time() % 60)) if time.time() - started < 59 else 1.0)
+        # On the minute (the clock in the message turns over), or at once when an alert arrives.
+        wake.wait(max(1.0, 60 - (time.time() % 60)) if time.time() - started < 59 else 1.0)
+        wake.clear()
 
 
 if __name__ == "__main__":

@@ -72,8 +72,15 @@ def test_day_starts_at_five_in_kyiv():
 class FakeTelegram:
     def __init__(self, missing: bool = False) -> None:
         self.calls: list[tuple[str, int]] = []
+        self.texts: list[str] = []
         self.next_id = 100
         self.missing = missing
+
+    def notify(self, text: str) -> int:
+        self.next_id += 1
+        self.calls.append(("notify", self.next_id))
+        self.texts.append(text)
+        return self.next_id
 
     def send(self, text: str) -> int:
         self.next_id += 1
@@ -120,3 +127,41 @@ def test_compose_runs_the_board():
     assert service["volumes"] == ["board:/state"]
     for name in ("STATS_TELEGRAM_BOT_TOKEN", "STATS_TELEGRAM_CHAT_ID", "STATS_GRAFANA_ADMIN_PASSWORD"):
         assert service["environment"][name] == f"${{{name}:?}}"
+
+
+def alert(fp: str, status: str = "firing", **labels: str) -> dict:
+    return {
+        "fingerprint": fp,
+        "status": status,
+        "labels": {"alertname": "x", "severity": "critical", **labels},
+        "annotations": {"summary": "dnd: сайт не відповідає <ззовні>", "link": "https://stats.voronin.app/d/overview"},
+    }
+
+
+def test_resolved_alerts_are_deleted(tmp_path):
+    tg = FakeTelegram()
+    alerts = board.Alerts(tg, tmp_path / "alerts.json")
+    alerts.handle({"alerts": [alert("a")]}, now=0)
+    assert tg.calls == [("notify", 101)]
+    assert tg.texts[0].startswith("🔴 dnd: сайт не відповідає &lt;ззовні&gt; · <a href=")
+    alerts.handle({"alerts": [alert("a"), alert("b", severity="warning")]}, now=300)  # the group grew
+    assert tg.calls[-1] == ("notify", 102) and tg.texts[-1].startswith("🟠")
+    alerts.handle({"alerts": [alert("a", "resolved"), alert("b")]}, now=600)
+    assert ("delete", 101) in tg.calls and tg.calls.count(("notify", 102)) == 1
+    alerts.handle({"alerts": [alert("b")]}, now=4 * 3600)  # Grafana's 4-hour reminder
+    assert tg.calls[-2:] == [("notify", 103), ("delete", 102)]
+    assert board.load(tmp_path / "alerts.json") == {"b": {"id": 103, "at": 4 * 3600}}
+
+
+def test_sentry_alerts_stay(tmp_path):
+    tg = FakeTelegram()
+    alerts = board.Alerts(tg, tmp_path / "alerts.json")
+    alerts.handle({"alerts": [alert("s", resolve="silent")]}, now=0)
+    alerts.handle({"alerts": [alert("s", "resolved", resolve="silent")]}, now=900)
+    assert tg.calls == [("notify", 101)]
+    assert board.load(tmp_path / "alerts.json") == {}
+
+
+def test_no_data_alert_has_a_text():
+    text = board.alert_text({"labels": {"alertname": "DatasourceNoData", "rulename": "Диск VPS"}, "annotations": {}})
+    assert text == "🟠 Диск VPS: немає даних або запит не вдався"
