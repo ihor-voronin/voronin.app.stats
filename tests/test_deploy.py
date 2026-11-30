@@ -77,7 +77,8 @@ def test_scrape_targets_are_our_containers():
         for group in job["static_configs"]
         for target in group["targets"]
     }
-    known = set(SERVICES) | {"edge-caddy", "localhost", "172.30.0.1"}
+    # Our containers, plus the targets of other projects on the edge network (their own /metrics).
+    known = set(SERVICES) | {"edge-caddy", "id-bridge", "localhost", "172.30.0.1"}
     assert hosts <= known, hosts - known
 
 

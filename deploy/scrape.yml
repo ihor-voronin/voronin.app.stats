@@ -85,6 +85,14 @@ scrape_configs:
       - target_label: __address__
         replacement: stats-blackbox:9115
 
+  # id.voronin.app's own counters (id-bridge, on the edge network; 404 from outside): sign-ins
+  # per service, per identity provider, and failed ones by provider and stage. No personal labels.
+  - job_name: id
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["id-bridge:8000"]
+        labels: { instance: id-bridge, slug: id }
+
   # VictoriaMetrics itself: free disk, ingestion, series count.
   - job_name: vm
     scrape_interval: 30s
