@@ -133,6 +133,9 @@ glitchtip() {
   ready=$(psql "$PG_URL" -qAt -c "SELECT to_regclass('glitchtip.projects_projectkey') IS NOT NULL") || return 1
   [ "$ready" = t ] || return 1
   psql "$PG_URL" -qAt -v ON_ERROR_STOP=1 -c "$GLITCHTIP_GRANTS" >/dev/null || return 1
+  # The tables exist before GlitchTip's bootstrap creates the projects: until then, not ready.
+  projects=$(psql "$PG_URL" -qAt -c "SELECT count(*) FROM glitchtip.projects_project WHERE NOT is_deleted") || return 1
+  [ "$projects" -gt 0 ] || return 1
   {
     echo "# HELP stats_glitchtip_project A GlitchTip project and its DSN (the Sentry SDK's dsn)."
     echo "# TYPE stats_glitchtip_project gauge"

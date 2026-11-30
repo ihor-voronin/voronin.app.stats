@@ -8,13 +8,13 @@ GlitchTip на stats.voronin.app збирає винятки бекендів і
 
 | Проєкт | Для чого | DSN |
 | --- | --- | --- |
-| `dnd-api` | бекенд dnd-sheet (FastAPI) | `{dnd-api}` |
-| `dnd-web` | фронтенд dnd (React) | `{dnd-web}` |
-| `homebrew-api` | бекенд homebrew | `{homebrew-api}` |
-| `homebrew-web` | фронтенд homebrew | `{homebrew-web}` |
-| `lol` | lol.voronin.app | `{lol}` |
-| `id-bridge` | id.voronin.app (id-bridge) | `{id-bridge}` |
-| `home` | home.voronin.app («Дім») | `{home}` |
+| `dnd-api` | бекенд dnd-sheet (FastAPI) | `https://42f52243c34947c998d97325420952d3@stats.voronin.app/errors/1` |
+| `dnd-web` | фронтенд dnd (React) | `https://7ef5826acf024099ac3ac1e999597592@stats.voronin.app/errors/2` |
+| `homebrew-api` | бекенд homebrew | `https://6285f4a97224482ca71abc2c39544b05@stats.voronin.app/errors/3` |
+| `homebrew-web` | фронтенд homebrew | `https://372c803a6be5435fad7ac8fd65fe8e02@stats.voronin.app/errors/4` |
+| `lol` | lol.voronin.app | `https://026aa873c8e04bad88b8c50d3d6c7656@stats.voronin.app/errors/5` |
+| `id-bridge` | id.voronin.app (id-bridge) | `https://5a162bb28d6d4725b02be2bfe9013d14@stats.voronin.app/errors/6` |
+| `home` | home.voronin.app («Дім») | `https://9d10145a7d6d4adc887aaf2a9cbe331b@stats.voronin.app/errors/7` |
 
 Новий проєкт — назва в `STATS_GLITCHTIP_PROJECTS` (`deploy/compose.yml`) і рядок тут; DSN з'явиться на сервері в `/opt/stats/textfile/glitchtip.prom` (метрика `stats_glitchtip_project`).
 
