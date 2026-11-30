@@ -37,6 +37,9 @@ services:
       # The data sources «Google Analytics» and «Sentry» (grafana/provisioning/datasources).
       STATS_GA_SERVICE_ACCOUNT_JSON: ${STATS_GA_SERVICE_ACCOUNT_JSON:?}
       STATS_SENTRY_TOKEN: ${STATS_SENTRY_TOKEN:?}
+      # Alerts to Telegram: the bot @voronin_stats_bot and the owner's chat (grafana/alerting.py).
+      STATS_TELEGRAM_BOT_TOKEN: ${STATS_TELEGRAM_BOT_TOKEN:?}
+      STATS_TELEGRAM_CHAT_ID: ${STATS_TELEGRAM_CHAT_ID:?}
     # STATS_DATABASE_URL (stats_app): the data source "umami" reads analytics with it; the image's
     # entrypoint splits it into STATS_DB_USER / STATS_DB_PASSWORD for the provisioning.
     env_file: [database.env]

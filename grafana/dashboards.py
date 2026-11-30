@@ -1519,7 +1519,276 @@ def errors() -> Dashboard:
     return d
 
 
-DASHBOARDS = (overview, vps, projects, analytics, errors)
+# --- Бекапи й платформа -------------------------------------------------------------------------
+
+# vps-infra postgres/backup.sh writes these into /opt/stats/textfile/backup.prom (docs/alerts.md).
+# Until the owner turns backups on, there are none and the tiles say so.
+BACKUP_AGE = steps((None, OK), (26 * 3600, DANGER))
+
+
+def alert_list() -> dict[str, Any]:
+    """Grafana's own alert rules (grafana/alerting.py) that are firing or about to."""
+    return {
+        "type": "alertlist",
+        "title": "Сповіщення зараз",
+        "description": "Правила з grafana/alerting.py. Попередження вночі (23:00–08:00) не дзвонять, але видно тут.",
+        "options": {
+            "viewMode": "list",
+            "groupMode": "default",
+            "groupBy": [],
+            "maxItems": 20,
+            "sortOrder": 1,
+            "dashboardAlerts": False,
+            "alertName": "",
+            "alertInstanceLabelFilter": "",
+            "folder": None,
+            "stateFilter": {"firing": True, "pending": True, "noData": True, "error": True, "normal": False},
+        },
+    }
+
+
+def platform() -> Dashboard:
+    d = Dashboard(
+        "platform",
+        "Бекапи й платформа",
+        "1m",
+        "now-24h",
+        "Бекапи баз, TLS і доступність ззовні, стан PostgreSQL, сповіщення і сам моніторинг.",
+    )
+    d.add(alert_list(), 24, 6)
+
+    d.add(row("Бекапи (vps-infra backup.sh)"))
+    for title, metric, limit, empty, description in (
+        (
+            "Останній вдалий бекап",
+            "stats_backup_last_success_timestamp_seconds",
+            26 * 3600,
+            "вимкнено",
+            "Нічний pg_dump кожної бази. Сповіщення — якщо понад 26 год.",
+        ),
+        (
+            "Копія поза сервером",
+            "stats_backup_offsite_last_success_timestamp_seconds",
+            26 * 3600,
+            "вимкнено",
+            "Вивантаження дампів у R2. Без нього бекап на тому ж диску, що й дані.",
+        ),
+        (
+            "Перевірка відновлення",
+            "stats_backup_restore_check_last_success_timestamp_seconds",
+            8 * 86400,
+            "не було",
+            "Щотижня найновіший дамп кожної бази відновлюється в тимчасову базу.",
+        ),
+    ):
+        d.add(
+            stat(
+                title,
+                f"time() - max({metric})",
+                "s",
+                thresholds=steps((None, OK), (limit, DANGER)),
+                no_value=empty,
+                description=description,
+            ),
+            5,
+            4,
+        )
+    d.add(
+        stat(
+            "Остання невдача",
+            "max(stats_backup_last_failure_timestamp_seconds) * 1000",
+            "dateTimeFromNow",
+            thresholds=steps((None, WARN)),
+            no_value="не було",
+            description="Коли backup.sh востаннє завершився з помилкою.",
+        ),
+        4,
+        4,
+    )
+    d.add(
+        bars(
+            "Дампи за базами",
+            [("max by (database) (stats_backup_size_bytes)", "{{database}}")],
+            "bytes",
+            thresholds=steps((None, ACCENT)),
+            description="Розмір останнього дампу кожної бази.",
+        ),
+        5,
+        4,
+    )
+
+    d.add(row("TLS і доступність ззовні"))
+    d.add(
+        bars(
+            "TLS: днів до кінця",
+            [("min by (slug) ((probe_ssl_earliest_cert_expiry - time()) / 86400)", "{{slug}}")],
+            "d",
+            thresholds=steps((None, DANGER), (14, WARN), (21, OK)),
+            description="Caddy оновлює сертифікат за 30 днів до кінця; менше 14 — оновлення зламалось.",
+        ),
+        8,
+        6,
+    )
+    d.add(
+        stat(
+            "Сервіси ззовні",
+            [("max by (slug) (probe_success)", "{{slug}}")],
+            mappings=UPDOWN,
+            thresholds=steps((None, DANGER), (1, OK)),
+            background=True,
+            description="blackbox через публічну адресу кожні 30 с.",
+        ),
+        6,
+        6,
+    )
+    d.add(
+        timeseries(
+            "Відповідь ззовні",
+            [("max by (slug) (probe_duration_seconds)", "{{slug}}")],
+            "s",
+            min=0,
+            description="Повний запит з VPS через публічне ім'я: DNS, TLS, відповідь.",
+        ),
+        10,
+        6,
+    )
+
+    d.add(row("PostgreSQL"))
+    d.add(
+        stat("Postgres", "min(pg_up)", mappings=UPDOWN, thresholds=steps((None, DANGER), (1, OK)), background=True),
+        4,
+        4,
+    )
+    d.add(
+        stat(
+            "З'єднання від ліміту",
+            "sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) * 100",
+            "percent",
+            thresholds=LOAD,
+            decimals=0,
+            description="Усі бази разом проти max_connections. Сповіщення — понад 80 %.",
+        ),
+        5,
+        4,
+    )
+    d.add(
+        stat(
+            "Найдовша транзакція",
+            'max(pg_stat_activity_max_tx_duration{state=~"active|idle in transaction.*"})',
+            "s",
+            thresholds=steps((None, OK), (60, WARN), (600, DANGER)),
+            description="Відкрита транзакція тримає блокування й не дає VACUUM прибрати. Сповіщення — понад 10 хв.",
+        ),
+        5,
+        4,
+    )
+    d.add(
+        stat(
+            "Влучання в кеш",
+            "sum(rate(pg_stat_database_blks_hit[5m])) / (sum(rate(pg_stat_database_blks_hit[5m]))"
+            " + sum(rate(pg_stat_database_blks_read[5m]))) * 100",
+            "percent",
+            thresholds=steps((None, DANGER), (90, WARN), (99, OK)),
+            decimals=1,
+            description="Частка читань зі shared_buffers, а не з диска.",
+        ),
+        5,
+        4,
+    )
+    d.add(
+        stat(
+            "Дедлоки за добу",
+            "sum(increase(pg_stat_database_deadlocks[24h]))",
+            thresholds=steps((None, OK), (1, WARN)),
+            decimals=0,
+            no_value="0",
+        ),
+        5,
+        4,
+    )
+    d.add(
+        bars(
+            "Розмір баз",
+            [('max by (datname) (pg_database_size_bytes{datname!~"postgres|template.*"})', "{{datname}}")],
+            "bytes",
+            thresholds=steps((None, ACCENT)),
+        ),
+        8,
+        7,
+    )
+    d.add(
+        timeseries(
+            "З'єднання за базами",
+            [('sum by (datname) (pg_stat_database_numbackends{datname!~"|template.*"})', "{{datname}}")],
+            stack=True,
+            min=0,
+        ),
+        8,
+        7,
+    )
+    d.add(
+        timeseries(
+            "Транзакції за секунду",
+            [
+                ('sum by (datname) (rate(pg_stat_database_xact_commit{datname!~"|template.*"}[1m]))', "{{datname}}"),
+                ('sum(rate(pg_stat_database_xact_rollback{datname!=""}[1m]))', "відкати, усі бази"),
+            ],
+            "ops",
+            min=0,
+        ),
+        8,
+        7,
+    )
+
+    d.add(row("Сам моніторинг"))
+    d.add(
+        stat(
+            "Джерела метрик",
+            [("min by (job) (up)", "{{job}}")],
+            mappings=UPDOWN,
+            thresholds=steps((None, DANGER), (1, OK)),
+            background=True,
+            description="Що VictoriaMetrics збирає (deploy/scrape.yml).",
+        ),
+        12,
+        4,
+    )
+    d.add(
+        stat(
+            "stats-janitor",
+            "time() - max(stats_janitor_last_run_timestamp_seconds)",
+            "s",
+            thresholds=steps((None, OK), (60, WARN), (120, DANGER)),
+            description="Скільки секунд тому janitor записав стан контейнерів (пише кожні 15 с).",
+        ),
+        4,
+        4,
+    )
+    d.add(
+        stat(
+            "Метрики на диску",
+            "sum(vm_data_size_bytes)",
+            "bytes",
+            thresholds=steps((None, ACCENT)),
+            description="Дані VictoriaMetrics (зберігання — у deploy/compose.yml).",
+        ),
+        4,
+        4,
+    )
+    d.add(
+        stat(
+            "Вільно для метрик",
+            "min(vm_free_disk_space_bytes)",
+            "bytes",
+            thresholds=steps((None, DANGER), (4.5e9, WARN), (8e9, OK)),
+        ),
+        4,
+        4,
+    )
+    return d
+
+
+DASHBOARDS = (overview, vps, projects, analytics, errors, platform)
 
 
 def build(out: Path) -> list[Path]:
