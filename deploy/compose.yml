@@ -39,7 +39,9 @@ services:
       retries: 12
       start_period: 20s
     depends_on: [stats-vm]
-    mem_limit: 256m
+    # Grafana 13 holds ~140 MB itself plus ~100 MB of its binary in page cache: at 256m the
+    # binary kept being evicted and re-read (2 MB/s of reads, 17 % CPU). Measured 2026-11-30.
+    mem_limit: 320m
     logging: *logging
     networks: [edge, stats]
     restart: unless-stopped

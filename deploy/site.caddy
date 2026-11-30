@@ -25,7 +25,9 @@ Disallow: /
 	}
 
 	# Grafana's own metrics are off (grafana.ini); never expose them if that changes.
-	respond /metrics 404
+	handle /metrics {
+		respond 404
+	}
 
 	handle {
 		reverse_proxy stats-grafana:3000
