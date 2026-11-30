@@ -56,6 +56,7 @@ def test_message_says_what_matters():
     assert "і ще 2" in text  # 8 alerts, 6 shown
     assert "88 %  🔴" in text  # disk over 85
     assert "/d/analytics?var-host=dnd.voronin.app" in text and ">dnd</a> 30" in text
+    assert "↓ 1.2 Мбіт/с  ↑ 400 кбіт/с" in text
     assert "ще 12 дн." in text and "30 год тому  🔴" in text
     empty = board.render(board.Snapshot(), NOW)
     assert "немає даних" in empty and "Бекап: вимкнено" in empty

@@ -86,8 +86,10 @@ def num(value: float | int | None, suffix: str = "") -> str:
     return "—" if value is None else f"{value:.0f}{suffix}"
 
 
-def mbit(bits: float | None) -> str:
-    return "—" if bits is None else f"{bits / 1e6:.1f}"
+def speed(bits: float | None) -> str:
+    if bits is None:
+        return "—"
+    return f"{bits / 1e6:.1f} Мбіт/с" if bits >= 1e6 else f"{bits / 1e3:.0f} кбіт/с"
 
 
 def age(seconds: float) -> str:
@@ -133,7 +135,7 @@ def render(s: Snapshot, now: dt.datetime) -> str:
             vps.append(f"{label:<8}{'—':>16}")
         else:
             vps.append(f"{label:<8}{bar(value)} {value:>3.0f} %{mark(value, warn, danger)}")
-    vps.append(f"{'Мережа':<8}↓ {mbit(s.net_in)}  ↑ {mbit(s.net_out)} Мбіт/с")
+    vps.append(f"{'Мережа':<8}↓ {speed(s.net_in)}  ↑ {speed(s.net_out)}")
     lines += ["<b>VPS</b>", "<pre>" + e("\n".join(vps)) + "</pre>", ""]
 
     if s.projects:
@@ -343,7 +345,9 @@ def collect(src: Sources, saas: bool, last: Snapshot | None) -> Snapshot:
     s.pg_conn = attempt(
         "pg", lambda: src.scalar("sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) * 100")
     )
-    if saas or last is None:
+    # Every SAAS_EVERY minutes, and every minute while a number is missing (Grafana starting).
+    missing = last is None or None in (last.online, last.users_today, last.views_today, last.new_errors)
+    if saas or missing:
         s.online = attempt("ga realtime", lambda: src.ga("activeUsers", mode="realtime", since="now-30m"))
         s.users_today = attempt("ga users", lambda: src.ga("activeUsers"))
         s.views_today = attempt("ga views", lambda: src.ga("screenPageViews"))
@@ -473,17 +477,18 @@ def main() -> None:
     while True:
         started = time.time()
         now = dt.datetime.now(KYIV)
-        snap = collect(src, saas=minute % SAAS_EVERY == 0, last=last)
         try:
+            snap = collect(src, saas=minute % SAAS_EVERY == 0, last=last)
             state = tick(tg, render(snap, now), now, state)
             save(path, state)
+            last = snap
         except TelegramError as exc:
             log.warning("telegram: %s", exc.description)
             if exc.retry_after:
                 time.sleep(exc.retry_after)
-        except OSError as exc:
-            log.warning("telegram: %s", exc)
-        last, minute = snap, minute + 1
+        except Exception:  # never a crash loop: log it and try again next minute
+            log.exception("tick failed")
+        minute += 1
         # On the minute: the next update lands as the clock in the message turns over.
         time.sleep(max(1.0, 60 - (time.time() % 60)) if time.time() - started < 59 else 1.0)
 
