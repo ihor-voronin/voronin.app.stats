@@ -2,6 +2,9 @@
 # Everything here is behind the sign-in through id.voronin.app (Grafana's Generic OAuth). Later
 # stages add the only public paths: Umami's /script.js and /api/send, GlitchTip's ingest.
 stats.voronin.app {
+	# The brand's 502/503/504 and «updating» pages when Grafana can't answer (vps-infra
+	# docs/platform.md § 3, «Status pages»); Grafana's own errors pass through.
+	import status stats
 	encode zstd gzip
 
 	header {

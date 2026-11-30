@@ -85,3 +85,8 @@ def test_site_is_closed_to_search_engines():
     site = (ROOT / "deploy" / "site.caddy").read_text(encoding="utf-8")
     assert 'X-Robots-Tag "noindex, nofollow"' in site
     assert "Disallow: /" in site
+
+
+def test_site_uses_the_edge_status_pages():
+    site = (ROOT / "deploy" / "site.caddy").read_text(encoding="utf-8")
+    assert "import status stats" in site
