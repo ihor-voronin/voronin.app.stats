@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # stats:local — Grafana with this repository's dashboards, data sources and settings baked in,
-# plus stats-janitor (the same image, another entrypoint; deploy/compose.yml).
+# plus stats-janitor and stats-board (the same image, other entrypoints; deploy/compose.yml).
 
 # The dashboards and the alerting are generated from grafana/dashboards.py and
 # grafana/alerting.py: one source each, no hand-edited JSON.
@@ -11,10 +11,14 @@ RUN python dashboards.py /out && python alerting.py /alerting
 
 FROM grafana/grafana-oss:13.0.2 AS runtime
 USER root
-RUN apk add --no-cache jq postgresql18-client
+RUN apk add --no-cache jq postgresql18-client python3 tzdata
 COPY janitor/stats-janitor.sh /usr/local/bin/stats-janitor
 COPY janitor/stats-migrate.sh /usr/local/bin/stats-migrate
-RUN chmod 755 /usr/local/bin/stats-janitor /usr/local/bin/stats-migrate
+# stats-board: the pinned status in the owner's Telegram chat; it reads GA4/Sentry queries from
+# the dashboards' module. /state is its volume (deploy/compose.yml), created owned by grafana.
+COPY board/stats_board.py /usr/local/bin/stats-board
+COPY grafana/dashboards.py /usr/local/lib/stats/dashboards.py
+RUN chmod 755 /usr/local/bin/stats-janitor /usr/local/bin/stats-migrate /usr/local/bin/stats-board  && mkdir -p /state && chown grafana:root /state
 # Data source plugins, in the image (not the grafana volume, which would hide a later version):
 # Google Analytics 4 (community, signed) and Sentry (Grafana's own). Pinned.
 ENV GF_PATHS_PLUGINS=/usr/share/grafana/stats-plugins

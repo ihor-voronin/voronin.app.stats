@@ -1,6 +1,6 @@
 # Аналітика: як підключити сервіс
 
-**Рішення власника (2026-11-30):** аналітика сайтів — **Google Analytics 4**, лише після згоди людини (банер бренду). Umami, що працював до цього, прибираємо, щойно сервіси перейдуть. Правила (що можна міряти, події кожного сервісу, приватність) — у [voronin.app.brand docs/guide/analytics.md](https://github.com/ihor-voronin/voronin.app.brand/blob/main/docs/guide/analytics.md); тут — лише як під'єднатися.
+**Рішення власника (2026-11-30):** аналітика сайтів — **Google Analytics 4**, лише після згоди людини (банер бренду). Umami, що працював до цього, знято зі стеку того ж дня. Правила (що можна міряти, події кожного сервісу, приватність) — у [voronin.app.brand docs/guide/analytics.md](https://github.com/ihor-voronin/voronin.app.brand/blob/main/docs/guide/analytics.md); тут — лише як під'єднатися.
 
 ## Потоки
 
