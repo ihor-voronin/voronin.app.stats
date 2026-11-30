@@ -32,6 +32,7 @@ def grafana():
         "run", "-d", "--name", name, "-p", "127.0.0.1::3000",
         "-e", "GF_SECURITY_ADMIN_PASSWORD=it-admin", "-e", "GF_SECURITY_SECRET_KEY=it-secret",
         "-e", "GF_AUTH_GENERIC_OAUTH_CLIENT_ID=it-client",
+        "-e", "STATS_TELEGRAM_BOT_TOKEN=123:it", "-e", "STATS_TELEGRAM_CHAT_ID=1",
         IMAGE,
     )  # fmt: skip
     port = docker("port", name, "3000/tcp").splitlines()[0].rsplit(":", 1)[1]
@@ -61,7 +62,7 @@ def api(base: str, path: str):
 
 def test_dashboards_and_data_source_are_provisioned(grafana):
     uids = {d["uid"] for d in api(grafana, "/api/search?type=dash-db")}
-    assert {"overview", "vps", "projects", "analytics", "errors"} <= uids
+    assert {"overview", "vps", "projects", "analytics", "errors", "platform"} <= uids
     sources = api(grafana, "/api/datasources")
     assert sorted((s["uid"], s["type"]) for s in sources) == [
         ("ga", "blackcowmoo-googleanalytics-datasource"),
@@ -82,3 +83,12 @@ def test_anonymous_gets_nothing(grafana):
     with pytest.raises(urllib.error.HTTPError) as error:
         urllib.request.urlopen(f"{grafana}/api/search", timeout=5)
     assert error.value.code == 401
+
+
+def test_alerting_is_provisioned(grafana):
+    rules = api(grafana, "/api/v1/provisioning/alert-rules")
+    assert {"site-down", "disk", "backup-stale", "sentry-errors"} <= {r["uid"] for r in rules}
+    points = api(grafana, "/api/v1/provisioning/contact-points")
+    assert {p["name"] for p in points} >= {"telegram", "telegram-once"}
+    policy = api(grafana, "/api/v1/provisioning/policies")
+    assert policy["receiver"] == "telegram" and policy["repeat_interval"] == "4h"

@@ -2,15 +2,16 @@
 
 Закрита панель власника voronin.app: ресурси VPS у реальному часі (крок 5 с), споживання кожного проєкту, а далі — аналітика сайтів, помилки сервісів і сповіщення в Telegram. Вхід лише через id.voronin.app з роллю адміністратора.
 
-План з цифрами, бюджет пам'яті й етапи: **[docs/plan.md](docs/plan.md)**. Як підключити аналітику (GA4) в сервісі: **[docs/analytics.md](docs/analytics.md)**; помилки (Sentry): **[docs/errors.md](docs/errors.md)**.
+План з цифрами, бюджет пам'яті й етапи: **[docs/plan.md](docs/plan.md)**. Як підключити аналітику (GA4) в сервісі: **[docs/analytics.md](docs/analytics.md)**; помилки (Sentry): **[docs/errors.md](docs/errors.md)**; сповіщення в Telegram: **[docs/alerts.md](docs/alerts.md)**.
 
-**Стан (2026-11-30):** працюють метрики («Огляд», «VPS», «Проєкти»). Аналітика й помилки за рішенням власника перейшли на SaaS: Google Analytics 4 («Аналітика», лише після згоди в банері бренду) і Sentry EU («Помилки»), обидва в Grafana через плагіни. Umami й GlitchTip ще працюють, доки сервіси переходять. Далі — сповіщення в Telegram і «Бекапи й платформа».
+**Стан (2026-11-30):** працюють метрики («Огляд», «VPS», «Проєкти»). Аналітика й помилки за рішенням власника перейшли на SaaS: Google Analytics 4 («Аналітика», лише після згоди в банері бренду) і Sentry EU («Помилки»), обидва в Grafana через плагіни. Umami й GlitchTip ще працюють, доки сервіси переходять. Сповіщення йдуть у Telegram (бот @voronin_stats_bot), а стан бекапів, TLS, Postgres і самого моніторингу — на дашборді «Бекапи й платформа».
 
 ## Що де
 
 ```
 Dockerfile               stats:local — Grafana + наші дашборди, джерела даних, налаштування; stats-janitor
 grafana/dashboards.py    дашборди як код (збираються в образі; UI їх не змінює)
+grafana/alerting.py      сповіщення як код: правила, Telegram, тиша вночі, повтор раз на 4 год
 grafana/grafana.ini      вхід через id.voronin.app, без форми входу, без публічних дашбордів
 grafana/provisioning/    джерело даних VictoriaMetrics (uid vm), постачальник дашбордів
 janitor/stats-janitor.sh /opt/<slug>, healthcheck і перезапуски → textfile; налаштування Umami; видалення аналітики, старшої за рік
@@ -23,7 +24,7 @@ deploy/blackbox.yml      перевірка сервісів ззовні
 deploy/site.caddy        сайт у edge Caddy: noindex, robots.txt, Grafana
 deploy/project.toml      що потрібно спільному деплою vps-infra
 deploy/secrets/          git-crypt: ключ деплою, server.toml, prod.env, database.env
-tests/                   правила деплою, дашборди; -m integration — образ Grafana
+tests/                   правила деплою, дашборди, сповіщення; -m integration — образ Grafana
 ```
 
 ## Як працює `slug`

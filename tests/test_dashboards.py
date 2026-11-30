@@ -39,7 +39,7 @@ def queries(board: dict, key: str) -> list[str]:
 
 
 def test_the_dashboards(boards):
-    assert set(boards) == {"overview", "vps", "projects", "analytics", "errors"}
+    assert set(boards) == {"overview", "vps", "projects", "analytics", "errors", "platform"}
     assert boards["vps"]["refresh"] == "5s"
     for board in boards.values():
         assert board["editable"] is False
@@ -53,7 +53,7 @@ def test_panels_fit_and_query_our_sources(boards):
         for panel in board["panels"]:
             pos = panel["gridPos"]
             assert pos["x"] >= 0 and pos["x"] + pos["w"] <= 24, panel["title"]
-            if panel["type"] == "row":
+            if panel["type"] in {"row", "alertlist"}:  # the alert list reads Grafana itself
                 continue
             uid = panel["datasource"]["uid"]
             assert uid in {"vm", "statsdb", "ga", "sentry"}, panel["title"]

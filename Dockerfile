@@ -2,11 +2,12 @@
 # stats:local — Grafana with this repository's dashboards, data sources and settings baked in,
 # plus stats-janitor (the same image, another entrypoint; deploy/compose.yml).
 
-# The dashboards are generated from grafana/dashboards.py: one source, no hand-edited JSON.
+# The dashboards and the alerting are generated from grafana/dashboards.py and
+# grafana/alerting.py: one source each, no hand-edited JSON.
 FROM python:3.12-alpine AS dashboards
 WORKDIR /src
-COPY grafana/dashboards.py .
-RUN python dashboards.py /out
+COPY grafana/dashboards.py grafana/alerting.py ./
+RUN python dashboards.py /out && python alerting.py /alerting
 
 FROM grafana/grafana-oss:13.0.2 AS runtime
 USER root
@@ -21,6 +22,7 @@ RUN grafana cli --pluginsDir /usr/share/grafana/stats-plugins plugins install bl
 COPY grafana/grafana.ini /etc/grafana/grafana.ini
 COPY grafana/provisioning /etc/grafana/provisioning
 COPY --from=dashboards /out /etc/grafana/dashboards
+COPY --from=dashboards /alerting /etc/grafana/provisioning/alerting
 # The IV mark instead of Grafana's (voronin.app.brand assets/icons): tab icon and menu logo.
 COPY grafana/brand/icon-192.png /usr/share/grafana/public/img/fav32.png
 COPY grafana/brand/apple-touch-icon.png /usr/share/grafana/public/img/apple-touch-icon.png
