@@ -8,7 +8,8 @@ dashboard changes here, in a PR, never in the UI. Standard library only.
 
 Metric sources (deploy/scrape.yml): node_exporter (the VPS), cAdvisor (containers, with a
 `slug` label), the edge Caddy (requests per domain, `slug` too), postgres_exporter (`datname`
-is the slug), blackbox (`probe_*`, `slug`), and stats-janitor's textfile (`stats_*`).
+is the slug), blackbox (`probe_*`, `slug`), and stats-janitor's textfile (`stats_*`); Google
+Analytics 4 and Sentry through their Grafana plugins.
 """
 
 from __future__ import annotations
@@ -20,9 +21,6 @@ from pathlib import Path
 from typing import Any
 
 DS = {"type": "prometheus", "uid": "vm"}
-# The database stats in PostgreSQL (schemas umami and glitchtip), read as stats_app:
-# grafana/provisioning/datasources.
-UMAMI = {"type": "grafana-postgresql-datasource", "uid": "statsdb"}
 
 # voronin.app.brand css/tokens.css (dark theme).
 OK, WARN, DANGER, ACCENT, MUTED = "#6fd39b", "#f2c46d", "#ff8f8a", "#6ad7e5", "#8e9ab0"
@@ -192,18 +190,8 @@ def bars(
     }
 
 
-def sql(raw: str, fmt: str = "table", ref: str = "A") -> dict[str, Any]:
-    return {"datasource": UMAMI, "refId": ref, "rawSql": raw, "format": fmt, "rawQuery": True, "editorMode": "code"}
-
-
-def on_umami(panel: dict[str, Any], *queries: str, fmt: str = "table") -> dict[str, Any]:
-    """The same panel, reading the database stats with SQL instead of VictoriaMetrics."""
-    panel["datasource"] = UMAMI
-    panel["targets"] = [sql(raw, fmt, chr(ord("A") + i)) for i, raw in enumerate(queries)]
-    return panel
-
-
-def table(title: str, raw: str, *, description: str = "", count_field: str | None = None) -> dict[str, Any]:
+def table(title: str, *, description: str = "", count_field: str | None = None) -> dict[str, Any]:
+    """A table panel without a source yet: on() points it at GA4 or Sentry."""
     overrides = []
     if count_field:  # the main number as a bar, so the top of the list reads at a glance
         overrides.append(
@@ -218,16 +206,13 @@ def table(title: str, raw: str, *, description: str = "", count_field: str | Non
                 ],
             }
         )
-    return on_umami(
-        {
-            "type": "table",
-            "title": title,
-            "description": description,
-            "fieldConfig": {"defaults": {"custom": {"align": "auto"}, "noValue": "—"}, "overrides": overrides},
-            "options": {"showHeader": True, "cellHeight": "sm", "footer": {"show": False}},
-        },
-        raw,
-    )
+    return {
+        "type": "table",
+        "title": title,
+        "description": description,
+        "fieldConfig": {"defaults": {"custom": {"align": "auto"}, "noValue": "—"}, "overrides": overrides},
+        "options": {"showHeader": True, "cellHeight": "sm", "footer": {"show": False}},
+    }
 
 
 def row(title: str, *, repeat: str | None = None) -> dict[str, Any]:
@@ -1061,7 +1046,7 @@ def ga(
 def ga_table(
     title: str, query: dict[str, Any], *, count_field: str, rename: dict[str, str], description: str = ""
 ) -> dict[str, Any]:
-    panel = table(title, "", description=description, count_field=rename.get(count_field, count_field))
+    panel = table(title, description=description, count_field=rename.get(count_field, count_field))
     panel["transformations"] = [
         {"id": "organize", "options": {"renameByName": rename}},
         {"id": "sortBy", "options": {"sort": [{"field": rename.get(count_field, count_field), "desc": True}]}},
@@ -1290,7 +1275,7 @@ def sentry_issues(
 
 
 def issue_table(title: str, query: dict[str, Any], *, description: str = "") -> dict[str, Any]:
-    panel = table(title, "", description=description, count_field="Подій")
+    panel = table(title, description=description, count_field="Подій")
     panel["transformations"] = [
         {
             "id": "organize",
@@ -1488,7 +1473,7 @@ def errors() -> Dashboard:
         12,
     )
     d.add(issue_table("Нові за період", sentry_issues("is:unresolved", sort="new", limit=50)), 14, 9)
-    releases = table("За релізами", "", count_field="Подій")
+    releases = table("За релізами", count_field="Подій")
     releases["transformations"] = [
         {
             "id": "organize",

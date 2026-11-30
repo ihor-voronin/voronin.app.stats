@@ -1,4 +1,4 @@
-"""The dashboards build, every panel queries one of our two data sources, and every cAdvisor
+"""The dashboards build, every panel queries one of our data sources (VictoriaMetrics, GA4, Sentry), and every cAdvisor
 metric they use survives the scrape filter (deploy/scrape.yml keeps only what they need)."""
 
 from __future__ import annotations
@@ -17,15 +17,6 @@ spec = importlib.util.spec_from_file_location("dashboards", ROOT / "grafana" / "
 dashboards = importlib.util.module_from_spec(spec)
 sys.modules["dashboards"] = dashboards  # dataclasses look their module up
 spec.loader.exec_module(dashboards)
-
-# The tables Grafana may read: stats-janitor grants SELECT on exactly these to stats_app.
-GRANTED = {
-    "umami": {"website", "website_event", "session", "event_data", "session_data"},
-    "glitchtip": {
-        "issue_events_issue", "issue_events_issueindex", "issue_events_issueevent", "projects_project",
-        "releases_release", "projects_issueeventprojecthourlystatistic",
-    },
-}  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -56,14 +47,12 @@ def test_panels_fit_and_query_our_sources(boards):
             if panel["type"] in {"row", "alertlist"}:  # the alert list reads Grafana itself
                 continue
             uid = panel["datasource"]["uid"]
-            assert uid in {"vm", "statsdb", "ga", "sentry"}, panel["title"]
+            assert uid in {"vm", "ga", "sentry"}, panel["title"]
             assert panel["targets"], panel["title"]
             for target in panel["targets"]:
                 assert target["datasource"]["uid"] == uid
                 if uid == "vm":
                     assert target["expr"].strip(), panel["title"]
-                elif uid == "statsdb":
-                    assert target["rawSql"].strip(), panel["title"]
                 elif uid == "ga":
                     assert target["webPropertyId"] == "properties/566223264" and target["metrics"], panel["title"]
                     assert target["mode"] in {"table", "time series", "realtime"}, panel["title"]
@@ -75,18 +64,9 @@ def test_panels_fit_and_query_our_sources(boards):
 
 def test_brackets_balance(boards):
     for board in boards.values():
-        for query in queries(board, "expr") + queries(board, "rawSql"):
+        for query in queries(board, "expr"):
             for open_, close in ("()", "{}", "[]"):
                 assert query.count(open_) == query.count(close), query
-
-
-def test_sql_reads_only_granted_tables_and_respects_the_filters(boards):
-    for name, board in boards.items():
-        for raw in queries(board, "rawSql"):
-            for schema, granted in GRANTED.items():
-                tables = set(re.findall(rf"\b{schema}\.(\w+)", raw))
-                assert tables <= granted, (name, tables - granted)
-            assert name not in {"analytics", "errors"}, "analytics and errors read GA4 and Sentry now"
 
 
 def test_cadvisor_metrics_are_kept_by_the_scrape_filter(boards):
@@ -97,14 +77,6 @@ def test_cadvisor_metrics_are_kept_by_the_scrape_filter(boards):
     assert used
     missing = sorted(m for m in used if not re.fullmatch(keep, m))
     assert not missing, f"dropped by deploy/scrape.yml: {missing}"
-
-
-def test_janitor_grants_what_the_dashboards_read():
-    janitor = (ROOT / "janitor" / "stats-janitor.sh").read_text(encoding="utf-8")
-    grants = re.findall(r"GRANT SELECT ON (.*?) TO stats_app", janitor, re.S)
-    for schema, granted in GRANTED.items():
-        named = {t for grant in grants for t in re.findall(rf"\b{schema}\.(\w+)", grant)}
-        assert named == granted, schema
 
 
 def test_projects_row_repeats_per_slug(boards):

@@ -38,11 +38,11 @@ jobs:
       - name: Unit tests
         run: uv run pytest
       - name: Shellcheck
-        run: shellcheck janitor/stats-janitor.sh janitor/stats-migrate.sh grafana/entrypoint.sh glitchtip/start.sh
+        run: shellcheck janitor/stats-janitor.sh janitor/stats-migrate.sh grafana/entrypoint.sh
       - name: Deploy files parse
         run: |
-          mkdir -p /tmp/deploy && cp deploy/compose.yml deploy/site.caddy /tmp/deploy/ && touch /tmp/deploy/database.env /tmp/deploy/umami.env /tmp/deploy/glitchtip.env
-          STATS_GRAFANA_ADMIN_PASSWORD=x STATS_GRAFANA_SECRET_KEY=y STATS_UMAMI_ADMIN_PASSWORD=z STATS_GLITCHTIP_SECRET_KEY=s STATS_GLITCHTIP_ADMIN_PASSWORD=g STATS_GA_SERVICE_ACCOUNT_JSON=j STATS_SENTRY_TOKEN=t STATS_TELEGRAM_BOT_TOKEN=b STATS_TELEGRAM_CHAT_ID=c docker compose -f /tmp/deploy/compose.yml config -q
+          mkdir -p /tmp/deploy && cp deploy/compose.yml deploy/site.caddy /tmp/deploy/ && touch /tmp/deploy/database.env
+          STATS_GRAFANA_ADMIN_PASSWORD=x STATS_GRAFANA_SECRET_KEY=y STATS_GA_SERVICE_ACCOUNT_JSON=j STATS_SENTRY_TOKEN=t STATS_TELEGRAM_BOT_TOKEN=b STATS_TELEGRAM_CHAT_ID=c docker compose -f /tmp/deploy/compose.yml config -q
           printf '(status) {\n}\n' | cat - deploy/site.caddy > /tmp/deploy/Caddyfile # the edge defines (status)
           docker run --rm -v /tmp/deploy/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2-alpine             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
           vm=$(grep -oP 'victoriametrics/victoria-metrics:\S+' deploy/compose.yml)

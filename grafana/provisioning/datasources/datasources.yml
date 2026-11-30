@@ -1,7 +1,9 @@
 apiVersion: 1
-# The uid of the PostgreSQL source changed (umami → statsdb) in stage 4.
+# Umami and GlitchTip left the stack (2026-11-30): their PostgreSQL source goes too.
 deleteDatasources:
   - name: Umami
+    orgId: 1
+  - name: stats (PostgreSQL)
     orgId: 1
 datasources:
   - name: VictoriaMetrics
@@ -38,24 +40,3 @@ datasources:
       orgSlug: voronin-app
     secureJsonData:
       authToken: $STATS_SENTRY_TOKEN
-
-  # The database stats in the shared PostgreSQL, read-only as stats_app: Umami's analytics
-  # (schema umami) and GlitchTip's errors (schema glitchtip). stats_app has SELECT on the tables
-  # the dashboards read and nothing else (stats-janitor grants it).
-  - name: stats (PostgreSQL)
-    uid: statsdb
-    type: grafana-postgresql-datasource
-    access: proxy
-    url: pg:5432
-    user: ${STATS_DB_USER}
-    editable: false
-    jsonData:
-      database: stats
-      sslmode: disable
-      postgresVersion: 1800
-      timescaledb: false
-      maxOpenConns: 3
-      maxIdleConns: 1
-      connMaxLifetime: 14400
-    secureJsonData:
-      password: ${STATS_DB_PASSWORD}

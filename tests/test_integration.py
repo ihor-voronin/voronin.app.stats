@@ -67,7 +67,6 @@ def test_dashboards_and_data_source_are_provisioned(grafana):
     assert sorted((s["uid"], s["type"]) for s in sources) == [
         ("ga", "blackcowmoo-googleanalytics-datasource"),
         ("sentry", "grafana-sentry-datasource"),
-        ("statsdb", "grafana-postgresql-datasource"),
         ("vm", "prometheus"),
     ]
 

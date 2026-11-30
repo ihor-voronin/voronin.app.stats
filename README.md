@@ -4,7 +4,7 @@
 
 План з цифрами, бюджет пам'яті й етапи: **[docs/plan.md](docs/plan.md)**. Як підключити аналітику (GA4) в сервісі: **[docs/analytics.md](docs/analytics.md)**; помилки (Sentry): **[docs/errors.md](docs/errors.md)**; сповіщення в Telegram: **[docs/alerts.md](docs/alerts.md)**.
 
-**Стан (2026-11-30):** працюють метрики («Огляд», «VPS», «Проєкти»). Аналітика й помилки за рішенням власника перейшли на SaaS: Google Analytics 4 («Аналітика», лише після згоди в банері бренду) і Sentry EU («Помилки»), обидва в Grafana через плагіни. Umami й GlitchTip ще працюють, доки сервіси переходять. Сповіщення йдуть у Telegram (бот @voronin_stats_bot), а стан бекапів, TLS, Postgres і самого моніторингу — на дашборді «Бекапи й платформа».
+**Стан (2026-11-30):** працюють метрики («Огляд», «VPS», «Проєкти»). Аналітика й помилки за рішенням власника перейшли на SaaS: Google Analytics 4 («Аналітика», лише після згоди в банері бренду) і Sentry EU («Помилки»), обидва в Grafana через плагіни. Umami й GlitchTip, що робили це тут раніше, зі стеку знято. Сповіщення йдуть у Telegram (бот @voronin_stats_bot); там же закріплене повідомлення зі станом усього, що оновлюється щохвилини. Стан бекапів, TLS, Postgres і самого моніторингу — на дашборді «Бекапи й платформа».
 
 ## Що де
 
@@ -14,10 +14,9 @@ grafana/dashboards.py    дашборди як код (збираються в �
 grafana/alerting.py      сповіщення як код: правила, Telegram, тиша вночі, повтор раз на 4 год
 grafana/grafana.ini      вхід через id.voronin.app, без форми входу, без публічних дашбордів
 grafana/provisioning/    джерело даних VictoriaMetrics (uid vm), постачальник дашбордів
-janitor/stats-janitor.sh /opt/<slug>, healthcheck і перезапуски → textfile; налаштування Umami; видалення аналітики, старшої за рік
-scripts/owner_envs.py    deploy/secrets/umami.env і glitchtip.env з migrate.env (власник stats) — після ротації пароля
-glitchtip/               start.sh (права, init, адмін, bootstrap) і bootstrap.py (організація, проєкти, ключі, scrubbing)
-janitor/stats-migrate.sh крок migrate деплою: схема glitchtip і search_path власника
+janitor/stats-janitor.sh /opt/<slug>, healthcheck і перезапуски → textfile
+janitor/stats-migrate.sh крок migrate деплою: повертає типовий search_path власника (після GlitchTip)
+board/stats_board.py     закріплене повідомлення в Telegram: стан усього щохвилини, нове щодня о 05:00
 deploy/compose.yml       увесь стек; кожен контейнер з mem_limit і ротацією логів
 deploy/scrape.yml        що скрейпить VictoriaMetrics і як мітить slug
 deploy/blackbox.yml      перевірка сервісів ззовні

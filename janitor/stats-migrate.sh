@@ -3,13 +3,11 @@
 # container of this image on the `pg` network, as the owner role (STATS_DATABASE_URL from
 # deploy/secrets/migrate.env), before `docker compose up -d`.
 #
-# GlitchTip's ORM driver ignores connection options in its URL, so its schema can't be chosen
-# there: the owner's default search_path in this database points it at `glitchtip` instead.
-# Everything else that connects as the owner names its schema explicitly (Umami's Prisma with
-# ?schema=umami, our SQL with umami.* / glitchtip.*). Idempotent.
+# GlitchTip needed the owner's default search_path in this database pointed at its schema. It
+# left the stack (2026-11-30), so the setting goes back to the default. The schemas umami and
+# glitchtip with their data stay until the owner decides to drop them. Idempotent.
 set -eu
 psql "$STATS_DATABASE_URL" -qAt -v ON_ERROR_STOP=1 <<'SQL'
-CREATE SCHEMA IF NOT EXISTS glitchtip;
-ALTER ROLE CURRENT_USER IN DATABASE stats SET search_path = glitchtip;
+ALTER ROLE CURRENT_USER IN DATABASE stats RESET search_path;
 SQL
-echo "stats-migrate: schema glitchtip, the owner's search_path in stats"
+echo "stats-migrate: the owner's search_path in stats is the default"
