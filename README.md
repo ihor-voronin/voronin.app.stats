@@ -15,7 +15,6 @@ grafana/alerting.py      сповіщення як код: правила, Teleg
 grafana/grafana.ini      вхід через id.voronin.app, без форми входу, без публічних дашбордів
 grafana/provisioning/    джерело даних VictoriaMetrics (uid vm), постачальник дашбордів
 janitor/stats-janitor.sh /opt/<slug>, healthcheck і перезапуски → textfile
-janitor/stats-migrate.sh крок migrate деплою: повертає типовий search_path власника (після GlitchTip)
 board/stats_board.py     закріплене повідомлення в Telegram: стан усього щохвилини, нове щодня о 05:00
 deploy/compose.yml       увесь стек; кожен контейнер з mem_limit і ротацією логів
 deploy/scrape.yml        що скрейпить VictoriaMetrics і як мітить slug
