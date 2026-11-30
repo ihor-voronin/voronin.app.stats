@@ -8,7 +8,9 @@
 #   stats-cadvisor  every container: CPU, memory against mem_limit, network, disk IO
 #   stats-pgexp     postgres_exporter: database sizes, connections, the state of PostgreSQL
 #   stats-blackbox  is every service up from outside, how fast, when its TLS certificate ends
-#   stats-janitor   this image again: /opt/<slug> sizes, container health and restarts → textfile
+#   stats-janitor   this image again: /opt/<slug> sizes, container health and restarts → textfile;
+#                   Umami's admin, websites and grants; deletes analytics older than a year
+#   stats-umami     Umami: web analytics without cookies; only /script.js and /api/send are public
 #
 # The memory budget is docs/plan.md § Memory: every service has a mem_limit (tests check it).
 name: stats
@@ -30,6 +32,9 @@ services:
       GF_SECURITY_SECRET_KEY: ${STATS_GRAFANA_SECRET_KEY:?}
       GF_AUTH_GENERIC_OAUTH_CLIENT_ID: ${STATS_OIDC_CLIENT_ID:-}
       GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${STATS_OIDC_CLIENT_SECRET:-}
+    # STATS_DATABASE_URL (stats_app): the data source "umami" reads analytics with it; the image's
+    # entrypoint splits it into STATS_DB_USER / STATS_DB_PASSWORD for the provisioning.
+    env_file: [database.env]
     volumes:
       - grafana:/var/lib/grafana # users, sessions, alert state; dashboards come from the image
     healthcheck:
@@ -43,7 +48,7 @@ services:
     # binary kept being evicted and re-read (2 MB/s of reads, 17 % CPU). Measured 2026-11-30.
     mem_limit: 320m
     logging: *logging
-    networks: [edge, stats]
+    networks: [edge, stats, pg]
     restart: unless-stopped
 
   stats-vm:
@@ -159,13 +164,38 @@ services:
     container_name: stats-janitor
     user: "0" # reads the Docker socket and du of every /opt/<slug>
     entrypoint: ["/usr/local/bin/stats-janitor"]
+    env_file: [umami.env] # DATABASE_URL (owner): grants and the yearly deletion
+    environment:
+      STATS_UMAMI_ADMIN_PASSWORD: ${STATS_UMAMI_ADMIN_PASSWORD:?}
+      # A website in Umami for every service where analytics is allowed (voronin.app.brand
+      # docs/guide/analytics.md); id.voronin.app and media have none.
+      STATS_UMAMI_SITES: voronin.app dnd.voronin.app homebrew.voronin.app lol.voronin.app
     volumes:
       - /opt:/host/opt:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./textfile:/textfile
     mem_limit: 32m
     logging: *logging
-    network_mode: none
+    networks: [stats, pg]
+    restart: unless-stopped
+
+  stats-umami:
+    image: ghcr.io/umami-software/umami:3.5.0
+    container_name: stats-umami
+    env_file: [umami.env] # DATABASE_URL (owner, schema umami, pool 4), APP_SECRET
+    environment:
+      DISABLE_TELEMETRY: "1"
+      DISABLE_UPDATES: "1"
+      NODE_OPTIONS: --max-old-space-size=192
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/heartbeat"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 60s # migrations on the first start
+    mem_limit: 320m
+    logging: *logging
+    networks: [edge, pg, stats] # edge: Caddy → /script.js, /api/send; stats: stats-janitor
     restart: unless-stopped
 
 volumes:

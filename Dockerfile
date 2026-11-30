@@ -10,7 +10,7 @@ RUN python dashboards.py /out
 
 FROM grafana/grafana-oss:13.0.2 AS runtime
 USER root
-RUN apk add --no-cache jq
+RUN apk add --no-cache jq postgresql18-client
 COPY janitor/stats-janitor.sh /usr/local/bin/stats-janitor
 RUN chmod 755 /usr/local/bin/stats-janitor
 COPY grafana/grafana.ini /etc/grafana/grafana.ini
@@ -22,4 +22,7 @@ COPY grafana/brand/apple-touch-icon.png /usr/share/grafana/public/img/apple-touc
 COPY grafana/brand/iv-app-icon.svg /usr/share/grafana/public/img/grafana_icon.svg
 # A sign-in without the admin role gets this page, not Grafana's login (deploy/site.caddy).
 COPY grafana/brand/denied.html /usr/share/grafana/public/stats/denied.html
+COPY grafana/entrypoint.sh /usr/local/bin/stats-grafana
+RUN chmod 755 /usr/local/bin/stats-grafana
 USER grafana
+ENTRYPOINT ["/usr/local/bin/stats-grafana"]

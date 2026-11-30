@@ -11,3 +11,23 @@ datasources:
       timeInterval: 5s # the scrape step: $__rate_interval follows it
       httpMethod: POST
       prometheusType: Prometheus
+
+  # Umami's analytics in the shared PostgreSQL (schema umami of the database stats), read-only:
+  # stats_app has SELECT on the event tables only (stats-janitor grants it).
+  - name: Umami
+    uid: umami
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: pg:5432
+    user: ${STATS_DB_USER}
+    editable: false
+    jsonData:
+      database: stats
+      sslmode: disable
+      postgresVersion: 1800
+      timescaledb: false
+      maxOpenConns: 3
+      maxIdleConns: 1
+      connMaxLifetime: 14400
+    secureJsonData:
+      password: ${STATS_DB_PASSWORD}
