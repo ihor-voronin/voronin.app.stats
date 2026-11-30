@@ -24,9 +24,9 @@ DS = {"type": "prometheus", "uid": "vm"}
 # voronin.app.brand css/tokens.css (dark theme).
 OK, WARN, DANGER, ACCENT, MUTED = "#6fd39b", "#f2c46d", "#ff8f8a", "#6ad7e5", "#8e9ab0"
 
-# The edge Caddy: every request passes exactly one reverse_proxy handler (the site's subroutes
-# are instrumented too, and would count it twice).
-PROXY = 'handler="reverse_proxy"'
+# The edge Caddy instruments only each site's top-level handler: a site block is one `subroute`,
+# so every request of a domain is counted exactly once there (measured 2026-11-30, Caddy 2.11).
+PROXY = 'handler="subroute"'
 DISK = 'device=~"[vsh]d[a-z]|nvme[0-9]+n[0-9]+"'
 NIC = 'device=~"e.*"'
 ROOT_FS = 'mountpoint="/"'
