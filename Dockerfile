@@ -14,6 +14,10 @@ RUN apk add --no-cache jq postgresql18-client
 COPY janitor/stats-janitor.sh /usr/local/bin/stats-janitor
 COPY janitor/stats-migrate.sh /usr/local/bin/stats-migrate
 RUN chmod 755 /usr/local/bin/stats-janitor /usr/local/bin/stats-migrate
+# Data source plugins, in the image (not the grafana volume, which would hide a later version):
+# Google Analytics 4 (community, signed) and Sentry (Grafana's own). Pinned.
+ENV GF_PATHS_PLUGINS=/usr/share/grafana/stats-plugins
+RUN grafana cli --pluginsDir /usr/share/grafana/stats-plugins plugins install blackcowmoo-googleanalytics-datasource 0.3.2  && grafana cli --pluginsDir /usr/share/grafana/stats-plugins plugins install grafana-sentry-datasource 2.2.12  && chown -R grafana:root /usr/share/grafana/stats-plugins
 COPY grafana/grafana.ini /etc/grafana/grafana.ini
 COPY grafana/provisioning /etc/grafana/provisioning
 COPY --from=dashboards /out /etc/grafana/dashboards

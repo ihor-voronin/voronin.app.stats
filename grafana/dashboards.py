@@ -432,21 +432,43 @@ def overview() -> Dashboard:
         6,
         4,
     )
-    for title, raw in (
-        ("Відвідувачі сьогодні", f"SELECT count(DISTINCT session_id) FROM umami.website_event WHERE {TODAY}"),
-        ("Перегляди сьогодні", f"SELECT count(*) FROM umami.website_event WHERE {TODAY} AND event_type = 1"),
-        (
-            "Зараз на сайтах",
-            "SELECT count(DISTINCT session_id) FROM umami.website_event WHERE created_at > now() - interval '5 minutes'",
-        ),
-    ):
-        d.add(number(title, raw, description="Усі сайти з аналітикою; «сьогодні» — за Києвом."), 6, 4)
+    for title, metric in (("Відвідувачі сьогодні", "activeUsers"), ("Перегляди сьогодні", "screenPageViews")):
+        tile = on(
+            stat(
+                title,
+                "",
+                decimals=0,
+                thresholds=steps((None, ACCENT)),
+                description="GA4, усі сайти; «сьогодні» — за Києвом.",
+            ),
+            GA,
+            {**ga([metric]), "dimensionFilter": None},
+        )
+        tile["timeFrom"] = "now/d"
+        tile["hideTimeOverride"] = True
+        d.add(tile, 6, 4)
     d.add(
-        number(
+        on(
+            stat(
+                "Зараз на сайтах",
+                "",
+                decimals=0,
+                thresholds=steps((None, MUTED), (1, OK)),
+                description="GA4 realtime, 30 хв.",
+            ),
+            GA,
+            {**ga(["activeUsers"], mode="realtime"), "dimensionFilter": None},
+        ),
+        6,
+        4,
+    )
+    d.add(
+        sentry_count(
             "Нові помилки за 24 год",
-            "SELECT count(*) FROM glitchtip.issue_events_issue WHERE NOT is_deleted AND first_seen > now() - interval '24 hours'",
+            "is:unresolved firstSeen:-24h",
             thresholds=steps((None, OK), (1, DANGER)),
-            description="GlitchTip: помилки, яких раніше не було. Деталі — дашборд «Помилки».",
+            description="Sentry, усі проєкти: помилки, яких раніше не було. Деталі — «Помилки».",
+            projects=[],
         ),
         6,
         4,
@@ -991,250 +1013,372 @@ def projects() -> Dashboard:
     return d
 
 
-# --- Аналітика -------------------------------------------------------------------------------
+# --- Аналітика (Google Analytics 4) ------------------------------------------------------------
 
-# Every query keeps to the chosen websites and the dashboard's time range.
-SITES = "website_id::text IN (${website:singlequote})"
-
-
-def where(alias: str = "", *, events: bool = True) -> str:
-    a = f"{alias}." if alias else ""
-    return f"{a}{SITES} AND $__timeFilter({a}created_at)" if events else f"{a}{SITES}"
+GA = {"type": "blackcowmoo-googleanalytics-datasource", "uid": "ga"}
+SENTRY = {"type": "grafana-sentry-datasource", "uid": "sentry"}
+GA_PROPERTY = {"accountId": "accounts/417683209", "webPropertyId": "properties/566223264", "timezone": "Europe/Kyiv"}
+SITES = ("voronin.app", "dnd.voronin.app", "homebrew.voronin.app", "lol.voronin.app")
 
 
-# Today in Kyiv, whatever the dashboard's range: the «Огляд» tiles.
-TODAY = "created_at >= date_trunc('day', now() AT TIME ZONE 'Europe/Kyiv') AT TIME ZONE 'Europe/Kyiv'"
-EV = "FROM umami.website_event e"
+def on(panel: dict[str, Any], source: dict[str, str], *queries: dict[str, Any]) -> dict[str, Any]:
+    """The same panel, reading another data source (GA4 or Sentry) with these targets."""
+    panel["datasource"] = source
+    panel["targets"] = [{"datasource": source, "refId": chr(ord("A") + i), **q} for i, q in enumerate(queries)]
+    return panel
 
 
-def number(title: str, raw: str, *, decimals: int = 0, description: str = "", thresholds=None) -> dict[str, Any]:
-    panel = stat(title, "", decimals=decimals, thresholds=thresholds or steps((None, ACCENT)), description=description)
-    return on_umami(panel, raw)
+def event_is(*names: str) -> dict[str, Any]:
+    return {"filter": {"fieldName": "eventName", "inListFilter": {"values": list(names)}}}
+
+
+# Every GA4 query keeps to the sites chosen in the dashboard's «Сайт» variable.
+ON_SITES = {"filter": {"fieldName": "hostName", "inListFilter": {"values": ["$host"]}}}
+
+
+def ga(
+    metrics: list[str],
+    dimensions: list[str] | None = None,
+    *,
+    mode: str = "table",
+    time: str = "",
+    only: dict | None = None,
+) -> dict[str, Any]:
+    """A GA4 Data API report (plugin blackcowmoo-googleanalytics-datasource 0.3)."""
+    sites = ON_SITES if only is None else {"andGroup": {"expressions": [ON_SITES, only]}}
+    return {
+        **GA_PROPERTY,
+        "profileId": "",
+        "mode": mode,
+        "metrics": metrics,
+        "dimensions": dimensions or [],
+        "timeDimension": time,
+        "dimensionFilter": sites,
+        "cacheDurationSeconds": 300,
+    }
+
+
+def ga_table(
+    title: str, query: dict[str, Any], *, count_field: str, rename: dict[str, str], description: str = ""
+) -> dict[str, Any]:
+    panel = table(title, "", description=description, count_field=rename.get(count_field, count_field))
+    panel["transformations"] = [
+        {"id": "organize", "options": {"renameByName": rename}},
+        {"id": "sortBy", "options": {"sort": [{"field": rename.get(count_field, count_field), "desc": True}]}},
+        {"id": "limit", "options": {"limitField": 25}},
+    ]
+    return on(panel, GA, query)
+
+
+def ga_number(
+    title: str, metric: str, unit: str = "short", *, decimals: int = 0, description: str = ""
+) -> dict[str, Any]:
+    panel = stat(title, "", unit, decimals=decimals, thresholds=steps((None, ACCENT)), description=description)
+    return on(panel, GA, ga([metric]))
 
 
 def analytics() -> Dashboard:
     d = Dashboard(
         "analytics",
         "Аналітика",
-        "1m",
-        "now/d",
-        "Umami: перегляди, відвідувачі, джерела, сторінки, пристрої й події сайтів без cookies"
-        " (voronin.app.brand docs/guide/analytics.md). Зберігається рік.",
+        "5m",
+        "now-7d",
+        "Google Analytics 4 (property «voronin.app»): лише відвідувачі, що погодилися на аналітику в банері"
+        " бренду. Шляхи — шаблони, без ідентифікаторів. Зберігається 14 місяців. voronin.app.brand analytics.md.",
         variables=[
             {
-                "type": "query",
-                "name": "website",
+                "type": "custom",
+                "name": "host",
                 "label": "Сайт",
-                "datasource": UMAMI,
-                "query": "SELECT domain AS __text, website_id::text AS __value FROM umami.website"
-                " WHERE deleted_at IS NULL ORDER BY domain",
-                "definition": "Umami websites",
-                "refresh": 1,
+                "query": ",".join(SITES),
                 "multi": True,
                 "includeAll": True,
                 "current": {"text": ["All"], "value": ["$__all"]},
+                "options": [],
             }
         ],
     )
-    w = where("e")
-    d.add(number("Відвідувачі", f"SELECT count(DISTINCT session_id) {EV} WHERE {w}"), 4, 4)
-    d.add(number("Перегляди", f"SELECT count(*) {EV} WHERE {w} AND event_type = 1"), 4, 4)
-    d.add(number("Візити", f"SELECT count(DISTINCT visit_id) {EV} WHERE {w}"), 4, 4)
+    for title, metric, unit, decimals in (
+        ("Відвідувачі", "activeUsers", "short", 0),
+        ("Нові", "newUsers", "short", 0),
+        ("Сесії", "sessions", "short", 0),
+        ("Перегляди", "screenPageViews", "short", 0),
+        ("Залучені сесії", "engagementRate", "percentunit", 0),
+        ("Сер. тривалість сесії", "averageSessionDuration", "s", 0),
+    ):
+        d.add(ga_number(title, metric, unit, decimals=decimals), 4, 4)
     d.add(
-        number(
-            "Переглядів на візит",
-            "SELECT count(*) FILTER (WHERE event_type = 1)::numeric / nullif(count(DISTINCT visit_id), 0)"
-            f" {EV} WHERE {w}",
-            decimals=1,
-        ),
-        4,
-        4,
-    )
-    d.add(number("Подій", f"SELECT count(*) {EV} WHERE {w} AND event_type = 2"), 4, 4)
-    d.add(
-        number(
-            "Зараз на сайті",
-            f"SELECT count(DISTINCT session_id) {EV} WHERE {where('e', events=False)}"
-            " AND e.created_at > now() - interval '5 minutes'",
-            description="Відвідувачі за останні 5 хвилин.",
-            thresholds=steps((None, MUTED), (1, OK)),
-        ),
-        4,
-        4,
-    )
-    series = timeseries("Перегляди й відвідувачі", [], min=0, fill=20)
-    series["interval"] = "1h"
-    d.add(
-        on_umami(
-            series,
-            'SELECT $__timeGroupAlias(created_at, $__interval, 0), count(*) FILTER (WHERE event_type = 1) AS "Перегляди",'
-            f' count(DISTINCT session_id) AS "Відвідувачі" {EV} WHERE {w} GROUP BY 1 ORDER BY 1',
-            fmt="time_series",
+        on(
+            timeseries("Відвідувачі й перегляди", [], min=0, fill=20),
+            GA,
+            ga(["activeUsers", "screenPageViews"], mode="time series", time="dateHour"),
         ),
         16,
         8,
     )
-    d.add(
-        table(
-            "За сайтами",
-            'SELECT w.domain AS "Сайт", count(DISTINCT e.session_id) AS "Відвідувачі",'
-            f' count(*) FILTER (WHERE e.event_type = 1) AS "Перегляди" {EV} JOIN umami.website w USING (website_id)'
-            f" WHERE {w} GROUP BY 1 ORDER BY 2 DESC",
-            count_field="Відвідувачі",
+    realtime = on(
+        stat(
+            "Зараз на сайтах",
+            "",
+            thresholds=steps((None, MUTED), (1, OK)),
+            decimals=0,
+            description="За останні 30 хвилин, усі сайти разом (realtime API не фільтрує за сайтом).",
         ),
-        8,
-        8,
+        GA,
+        {**ga(["activeUsers"], mode="realtime"), "dimensionFilter": None},
     )
+    d.add(realtime, 8, 8)
 
-    d.add(row("Сторінки і джерела"))
+    d.add(row("Де застрягають"))
     d.add(
-        table(
-            "Сторінки",
-            'SELECT e.hostname || e.url_path AS "Сторінка", count(*) AS "Перегляди",'
-            f' count(DISTINCT e.session_id) AS "Відвідувачі" {EV} WHERE {w} AND e.event_type = 1'
-            " GROUP BY 1 ORDER BY 2 DESC LIMIT 25",
-            count_field="Перегляди",
+        ga_table(
+            "Сторінки: перегляди, відмови, залученість",
+            ga(["screenPageViews", "activeUsers", "bounceRate", "averageSessionDuration"], ["hostName", "pagePath"]),
+            count_field="screenPageViews",
+            rename={
+                "hostName": "Сайт",
+                "pagePath": "Сторінка (шаблон)",
+                "screenPageViews": "Перегляди",
+                "activeUsers": "Відвідувачі",
+                "bounceRate": "Відмови",
+                "averageSessionDuration": "Сер. сесія, с",
+            },
+            description="Висока частка відмов на сторінці — люди приходять і йдуть, не зробивши нічого.",
         ),
         12,
         10,
     )
     d.add(
-        table(
-            "Джерела",
-            "SELECT coalesce(nullif(e.referrer_domain, ''), '(напряму)') AS \"Звідки\","
-            f' count(DISTINCT e.session_id) AS "Відвідувачі" {EV} WHERE {w} AND e.event_type = 1'
-            " GROUP BY 1 ORDER BY 2 DESC LIMIT 25",
-            count_field="Відвідувачі",
-            description="Домен сторінки, з якої прийшли; без шляху й параметрів.",
+        ga_table(
+            "Прокрутили до кінця (90 %)",
+            ga(["eventCount", "totalUsers"], ["hostName", "pagePath"], only=event_is("scroll")),
+            count_field="eventCount",
+            rename={"hostName": "Сайт", "pagePath": "Сторінка", "eventCount": "Разів", "totalUsers": "Людей"},
+            description="Порівняйте з переглядами: мало прокручувань на довгій сторінці — читати незручно.",
         ),
         12,
         10,
     )
-
-    d.add(row("Відвідувачі"))
-    for title, column in (("Пристрої", "device"), ("Браузери", "browser"), ("Системи", "os"), ("Країни", "country")):
-        d.add(
-            table(
-                title,
-                f'SELECT coalesce(s.{column}, \'—\') AS "{title}", count(DISTINCT s.session_id) AS "Відвідувачі"'
-                f" {EV} JOIN umami.session s USING (session_id) WHERE {w} GROUP BY 1 ORDER BY 2 DESC LIMIT 15",
-                count_field="Відвідувачі",
+    d.add(
+        ga_table(
+            "Пошук: що шукають",
+            ga(
+                ["eventCount", "totalUsers"], ["hostName", "searchTerm"], only=event_is("search", "view_search_results")
             ),
-            6,
-            8,
-        )
-
-    d.add(row("Події"))
-    d.add(
-        table(
-            "Події",
-            'SELECT e.event_name AS "Подія", count(*) AS "Разів", count(DISTINCT e.visit_id) AS "Візитів"'
-            f" {EV} WHERE {w} AND e.event_type = 2 GROUP BY 1 ORDER BY 2 DESC",
-            count_field="Разів",
-            description="Події з таблиці voronin.app.brand analytics.md (наприклад, wizard-step, pdf-export).",
+            count_field="eventCount",
+            rename={"hostName": "Сайт", "searchTerm": "Запит", "eventCount": "Пошуків", "totalUsers": "Людей"},
+            description="Подія search із search_term (до 100 символів, без емейлів і телефонів).",
         ),
         8,
-        9,
+        10,
     )
     d.add(
-        table(
-            "Властивості подій",
-            'SELECT e.event_name AS "Подія", d.data_key AS "Властивість",'
-            ' coalesce(d.string_value, d.number_value::text, d.date_value::text) AS "Значення", count(*) AS "Разів"'
-            " FROM umami.event_data d JOIN umami.website_event e ON e.event_id = d.website_event_id"
-            f" WHERE {where('d')} GROUP BY 1, 2, 3 ORDER BY 1, 4 DESC LIMIT 50",
-            count_field="Разів",
+        ga_table(
+            "Форми: почали й надіслали",
+            ga(
+                ["eventCount", "totalUsers"],
+                ["hostName", "customEvent:form_id", "eventName"],
+                only=event_is("form_start", "form_submit"),
+            ),
+            count_field="eventCount",
+            rename={
+                "hostName": "Сайт",
+                "customEvent:form_id": "Форма",
+                "eventName": "Дія",
+                "eventCount": "Разів",
+                "totalUsers": "Людей",
+            },
+            description="form_start без form_submit — людина почала заповнювати й кинула.",
         ),
+        8,
         10,
-        9,
     )
     funnel = bars(
         "Майстер dnd: до якого кроку доходять",
         [],
         thresholds=steps((None, ACCENT)),
-        description="Візити, що дійшли до кроку майстра персонажа (подія wizard-step, властивість step).",
+        description="Люди, що дійшли до кроку майстра (wizard_step, параметр step).",
     )
-    funnel["options"]["reduceOptions"] = {"calcs": [], "fields": "", "values": True}
-    d.add(
-        on_umami(
-            funnel,
-            'SELECT d.string_value AS "Крок", count(DISTINCT e.visit_id) AS "Візитів"'
-            " FROM umami.event_data d JOIN umami.website_event e ON e.event_id = d.website_event_id"
-            f" WHERE {where('d')} AND e.event_name = 'wizard-step' AND d.data_key = 'step'"
-            " GROUP BY 1 ORDER BY 2 DESC",
-        ),
-        6,
-        9,
-    )
+    funnel["options"]["reduceOptions"] = {"calcs": [], "fields": "/totalUsers/", "values": True}
+    d.add(on(funnel, GA, ga(["totalUsers"], ["customEvent:step"], only=event_is("wizard_step"))), 8, 10)
 
-    d.add(row("Останні події"))
+    d.add(row("Звідки й хто"))
+    for title, dims, rename in (
+        ("Джерела", ["sessionSourceMedium"], {"sessionSourceMedium": "Джерело / канал"}),
+        ("Сторінки входу", ["landingPage"], {"landingPage": "Перша сторінка"}),
+        ("Країни й міста", ["country", "city"], {"country": "Країна", "city": "Місто"}),
+    ):
+        d.add(
+            ga_table(
+                title,
+                ga(["activeUsers"], dims),
+                count_field="activeUsers",
+                rename={**rename, "activeUsers": "Відвідувачі"},
+            ),
+            8,
+            9,
+        )
+    for title, dims, rename in (
+        ("Пристрої", ["deviceCategory"], {"deviceCategory": "Пристрій"}),
+        ("Браузери", ["browser", "browserVersion"], {"browser": "Браузер", "browserVersion": "Версія"}),
+        ("Системи", ["operatingSystemWithVersion"], {"operatingSystemWithVersion": "Система"}),
+        ("Екрани", ["screenResolution"], {"screenResolution": "Екран"}),
+    ):
+        d.add(
+            ga_table(
+                title,
+                ga(["activeUsers"], dims),
+                count_field="activeUsers",
+                rename={**rename, "activeUsers": "Відвідувачі"},
+            ),
+            6,
+            9,
+        )
+
+    d.add(row("Події"))
     d.add(
-        table(
-            "Останні 30 подій",
-            'SELECT e.created_at AS "Час", e.hostname AS "Сайт",'
-            " CASE e.event_type WHEN 1 THEN 'перегляд' ELSE e.event_name END AS \"Подія\","
-            ' e.url_path AS "Сторінка", s.device AS "Пристрій", s.country AS "Країна"'
-            f" {EV} LEFT JOIN umami.session s USING (session_id) WHERE {w} ORDER BY e.created_at DESC LIMIT 30",
+        ga_table(
+            "Події",
+            ga(["eventCount", "totalUsers"], ["hostName", "eventName"]),
+            count_field="eventCount",
+            rename={"hostName": "Сайт", "eventName": "Подія", "eventCount": "Разів", "totalUsers": "Людей"},
+            description="Таблиця подій кожного сервісу — у voronin.app.brand analytics.md.",
         ),
-        24,
+        8,
+        10,
+    )
+    d.add(
+        ga_table(
+            "Записи homebrew за типом",
+            ga(["eventCount"], ["eventName", "customEvent:kind"], only=event_is("entry_create", "entry_publish")),
+            count_field="eventCount",
+            rename={"eventName": "Подія", "customEvent:kind": "Тип", "eventCount": "Разів"},
+        ),
+        8,
+        10,
+    )
+    d.add(
+        ga_table(
+            "Завантаження й зовнішні посилання",
+            ga(["eventCount"], ["eventName", "fileName", "linkDomain"], only=event_is("file_download", "click")),
+            count_field="eventCount",
+            rename={"eventName": "Подія", "fileName": "Файл", "linkDomain": "Домен", "eventCount": "Разів"},
+        ),
+        8,
         10,
     )
     return d
 
 
-# --- Помилки ---------------------------------------------------------------------------------
+# --- Помилки (Sentry) ---------------------------------------------------------------------------
 
-GT = "glitchtip"
-PROJECTS = "x.project_id::text IN (${project:singlequote})"
-LEVEL = "CASE i.level WHEN 5 THEN 'fatal' WHEN 4 THEN 'error' WHEN 3 THEN 'warning' WHEN 2 THEN 'info' ELSE 'debug' END"
-STATUS = "CASE i.status WHEN 0 THEN 'відкрита' WHEN 1 THEN 'вирішена' WHEN 2 THEN 'ігнорується' ELSE '—' END"
-ISSUES = (
-    f"FROM {GT}.issue_events_issue x JOIN {GT}.issue_events_issueindex i ON i.issue_id = x.id"
-    f" JOIN {GT}.projects_project p ON p.id = x.project_id"
-    f" LEFT JOIN {GT}.releases_release r ON r.id = i.last_release_id WHERE NOT x.is_deleted"
-)
-LEVEL_COLOURS = [
-    {
-        "type": "value",
-        "options": {
-            "fatal": {"color": DANGER, "index": 0},
-            "error": {"color": DANGER, "index": 1},
-            "warning": {"color": WARN, "index": 2},
-            "info": {"color": ACCENT, "index": 3},
-        },
+# Sentry's web UI for one issue; the plugin returns its Permalink.
+SENTRY_ISSUES = "https://voronin-app.sentry.io/issues/"
+
+
+def sentry_issues(
+    query: str, sort: str = "date", limit: int = 100, *, projects: list[str] | None = None
+) -> dict[str, Any]:
+    return {
+        "queryType": "issues",
+        "projectIds": ["${project}"] if projects is None else projects,
+        "environments": [],
+        "issuesQuery": query,
+        "issuesSort": sort,
+        "issuesLimit": limit,
     }
-]
 
 
-def issue_links(panel: dict[str, Any], field: str = "Помилка") -> dict[str, Any]:
-    """The issue's title opens its details («Помилка») and GlitchTip's own page."""
+def issue_table(title: str, query: dict[str, Any], *, description: str = "") -> dict[str, Any]:
+    panel = table(title, "", description=description, count_field="Подій")
+    panel["transformations"] = [
+        {
+            "id": "organize",
+            "options": {
+                "indexByName": {
+                    "Project.Slug": 0,
+                    "Title": 1,
+                    "Culprit": 2,
+                    "Level": 3,
+                    "Count": 4,
+                    "UserCount": 5,
+                    "FirstSeen": 6,
+                    "LastSeen": 7,
+                    "Status": 8,
+                    "Permalink": 9,
+                },  # fmt: skip
+                "renameByName": {
+                    "Project.Slug": "Проєкт",
+                    "Title": "Помилка",
+                    "Culprit": "Де",
+                    "Level": "Рівень",
+                    "Count": "Подій",
+                    "UserCount": "Людей",
+                    "FirstSeen": "Вперше",
+                    "LastSeen": "Востаннє",
+                    "Status": "Статус",
+                },  # fmt: skip
+                "excludeByName": {
+                    name: True
+                    for name in (
+                        "ID",
+                        "ShortID",
+                        "Substatus",
+                        "Type",
+                        "Platform",
+                        "HasSeen",
+                        "IsUnhandled",
+                        "IsPublic",
+                        "Project.ID",
+                        "Project.Name",
+                        "Project.Platform",
+                        "Permalink",
+                    )  # fmt: skip
+                },
+            },
+        }
+    ]
     panel["fieldConfig"]["overrides"] += [
         {
-            "matcher": {"id": "byName", "options": field},
+            "matcher": {"id": "byName", "options": "Помилка"},
             "properties": [
                 {
                     "id": "links",
-                    "value": [
-                        {"title": "Деталі й стек", "url": "/d/error?var-issue=${__data.fields.ID}&${__url_time_range}"},
-                        {
-                            "title": "Відкрити в GlitchTip",
-                            "url": "/errors/voroninapp/issues/${__data.fields.ID}",
-                            "targetBlank": True,
-                        },
-                    ],
+                    "value": [{"title": "Відкрити в Sentry", "url": "${__data.fields.Permalink}", "targetBlank": True}],
                 }
             ],
         },
-        {"matcher": {"id": "byName", "options": "ID"}, "properties": [{"id": "custom.hidden", "value": True}]},
         {
             "matcher": {"id": "byName", "options": "Рівень"},
             "properties": [
-                {"id": "mappings", "value": LEVEL_COLOURS},
+                {
+                    "id": "mappings",
+                    "value": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "fatal": {"color": DANGER, "index": 0},
+                                "error": {"color": DANGER, "index": 1},
+                                "warning": {"color": WARN, "index": 2},
+                                "info": {"color": ACCENT, "index": 3},
+                            },
+                        }
+                    ],
+                },
                 {"id": "custom.cellOptions", "value": {"type": "color-text"}},
             ],
         },
     ]
-    return panel
+    return on(panel, SENTRY, query)
+
+
+def sentry_count(
+    title: str, query: str, *, thresholds: dict[str, Any], description: str = "", projects: list[str] | None = None
+) -> dict[str, Any]:
+    """How many issues match: the number of rows the issues query returns."""
+    panel = stat(title, "", decimals=0, thresholds=thresholds, description=description, no_value="0")
+    panel["options"]["reduceOptions"] = {"calcs": ["count"], "fields": "/^Title$/", "values": False}
+    return on(panel, SENTRY, sentry_issues(query, limit=1000, projects=projects))
 
 
 def errors() -> Dashboard:
@@ -1243,16 +1387,16 @@ def errors() -> Dashboard:
         "Помилки",
         "1m",
         "now-7d",
-        "GlitchTip: винятки бекендів і фронтендів із Sentry SDK, згруповані в помилки; персональні дані"
-        " вирізані до збереження. Зберігається 90 днів. Повний вигляд — /errors/ (GlitchTip).",
+        "Sentry (EU, voronin-app): винятки бекендів і фронтендів, згруповані в помилки. Персональні дані"
+        " вирізаються до збереження (налаштування організації). Деталі й стек — у Sentry за посиланням.",
         variables=[
             {
                 "type": "query",
                 "name": "project",
                 "label": "Проєкт",
-                "datasource": UMAMI,
-                "query": f"SELECT slug AS __text, id::text AS __value FROM {GT}.projects_project WHERE NOT is_deleted ORDER BY slug",
-                "definition": "GlitchTip projects",
+                "datasource": SENTRY,
+                "query": {"type": "projects"},
+                "definition": "Sentry projects",
                 "refresh": 1,
                 "multi": True,
                 "includeAll": True,
@@ -1261,174 +1405,121 @@ def errors() -> Dashboard:
         ],
     )
     d.add(
-        number(
+        sentry_count(
             "Нові за 24 год",
-            f"SELECT count(*) {ISSUES} AND {PROJECTS} AND x.first_seen > now() - interval '24 hours'",
+            "is:unresolved firstSeen:-24h",
             thresholds=steps((None, OK), (1, DANGER)),
             description="Помилки, яких раніше не було. Сповіщення в Telegram — на кожну нову (етап 5).",
         ),
         6,
         4,
     )
+    d.add(sentry_count("Відкриті", "is:unresolved", thresholds=steps((None, OK), (1, WARN))), 6, 4)
+    accepted = stat("Подій за період", "", decimals=0, thresholds=steps((None, ACCENT)), graph=True)
+    accepted["options"]["reduceOptions"] = {"calcs": ["sum"], "fields": "", "values": False}
     d.add(
-        number(
-            "Відкриті",
-            f"SELECT count(*) {ISSUES} AND {PROJECTS} AND i.status = 0",
-            thresholds=steps((None, OK), (1, WARN)),
+        on(
+            accepted,
+            SENTRY,
+            {
+                "queryType": "statsV2",
+                "projectIds": ["${project}"],
+                "statsFields": ["sum(quantity)"],
+                "statsGroupBy": [],
+                "statsCategory": ["error"],
+                "statsOutcome": ["accepted"],
+                "statsReason": [],
+                "statsInterval": "1h",
+            },
+        ),
+        6,
+        4,
+    )
+    dropped = stat(
+        "Відкинуто (ліміт, фільтри)",
+        "",
+        decimals=0,
+        thresholds=steps((None, OK), (1, WARN)),
+        description="Події, які Sentry не прийняв: понад ліміт безкоштовного тарифу (5 тис./міс.), фільтри, сміття.",
+    )
+    dropped["options"]["reduceOptions"] = {"calcs": ["sum"], "fields": "", "values": False}
+    d.add(
+        on(
+            dropped,
+            SENTRY,
+            {
+                "queryType": "statsV2",
+                "projectIds": ["${project}"],
+                "statsFields": ["sum(quantity)"],
+                "statsGroupBy": [],
+                "statsCategory": ["error"],
+                "statsOutcome": ["filtered", "rate_limited", "invalid", "abuse"],
+                "statsReason": [],
+                "statsInterval": "1h",
+            },
         ),
         6,
         4,
     )
     d.add(
-        number(
-            "Подій за 24 год",
-            f"SELECT coalesce(sum(s.count), 0) FROM {GT}.projects_issueeventprojecthourlystatistic s"
-            " WHERE s.project_id::text IN (${project:singlequote}) AND s.date > now() - interval '24 hours'",
-            thresholds=steps((None, ACCENT)),
-        ),
-        6,
-        4,
-    )
-    d.add(
-        number(
-            "Проєктів з помилками за 24 год",
-            f"SELECT count(DISTINCT x.project_id) {ISSUES} AND {PROJECTS} AND i.last_seen > now() - interval '24 hours'",
-            thresholds=steps((None, OK), (1, WARN)),
-        ),
-        6,
-        4,
-    )
-    series = timeseries("Події помилок за проєктами", [], min=0, fill=20, stack=True)
-    series["interval"] = "1h"
-    d.add(
-        on_umami(
-            series,
-            "SELECT $__timeGroupAlias(s.date, $__interval, 0), p.slug AS metric, sum(s.count) AS value"
-            f" FROM {GT}.projects_issueeventprojecthourlystatistic s JOIN {GT}.projects_project p ON p.id = s.project_id"
-            " WHERE $__timeFilter(s.date) AND s.project_id::text IN (${project:singlequote}) GROUP BY 1, 2 ORDER BY 1",
-            fmt="time_series",
+        on(
+            timeseries("Помилки за проєктами", [], min=0, fill=20, stack=True),
+            SENTRY,
+            {
+                "queryType": "eventsStats",
+                "projectIds": ["${project}"],
+                "environments": [],
+                "eventsStatsQuery": "event.type:error",
+                "eventsStatsYAxis": ["count()"],
+                "eventsStatsGroups": ["project"],
+                "eventsStatsLimit": 10,
+            },
         ),
         24,
         7,
     )
     d.add(
-        issue_links(
-            table(
-                "Помилки, що траплялися за період",
-                'SELECT x.id AS "ID", p.slug AS "Проєкт", x.title AS "Помилка", x.culprit AS "Де",'
-                f' {LEVEL} AS "Рівень", i.count AS "Подій", x.first_seen AS "Вперше", i.last_seen AS "Востаннє",'
-                f' r.version AS "Реліз", {STATUS} AS "Статус" {ISSUES} AND {PROJECTS} AND $__timeFilter(i.last_seen)'
-                " ORDER BY i.last_seen DESC LIMIT 200",
-                count_field="Подій",
-                description="Назва веде до деталей зі стеком і до сторінки помилки в GlitchTip.",
-            )
+        issue_table(
+            "Відкриті помилки",
+            sentry_issues("is:unresolved"),
+            description="Назва веде в Sentry: стек, події, реліз, браузер. Там же — «вирішено» чи «ігнорувати».",
         ),
         24,
         12,
     )
+    d.add(issue_table("Нові за період", sentry_issues("is:unresolved", sort="new", limit=50)), 14, 9)
+    releases = table("За релізами", "", count_field="Подій")
+    releases["transformations"] = [
+        {
+            "id": "organize",
+            "options": {
+                "indexByName": {"release": 0, "count()": 1, "count_unique(issue)": 2},
+                "renameByName": {"release": "Реліз", "count()": "Подій", "count_unique(issue)": "Помилок"},
+            },
+        }
+    ]
     d.add(
-        issue_links(
-            table(
-                "Нові за період",
-                'SELECT x.id AS "ID", p.slug AS "Проєкт", x.title AS "Помилка", x.first_seen AS "Вперше",'
-                f' {LEVEL} AS "Рівень", i.count AS "Подій", r.version AS "Реліз" {ISSUES} AND {PROJECTS}'
-                " AND $__timeFilter(x.first_seen) ORDER BY x.first_seen DESC LIMIT 50",
-                count_field="Подій",
-            )
-        ),
-        14,
-        9,
-    )
-    d.add(
-        table(
-            "За релізами",
-            'SELECT coalesce(r.version, \'—\') AS "Реліз", count(*) AS "Помилок", sum(i.count) AS "Подій"'
-            f" {ISSUES} AND {PROJECTS} AND $__timeFilter(i.last_seen) GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
-            count_field="Помилок",
-        ),
-        10,
-        9,
-    )
-    return d
-
-
-def error_detail() -> Dashboard:
-    d = Dashboard(
-        "error",
-        "Помилка",
-        "1m",
-        "now-7d",
-        "Одна помилка GlitchTip: що, де, коли, останні події і стек останньої. Відкривається з «Помилки».",
-        tags=("stats-details",),
-        variables=[
+        on(
+            releases,
+            SENTRY,
             {
-                "type": "textbox",
-                "name": "issue",
-                "label": "ID помилки",
-                "query": "0",
-                "current": {"text": "0", "value": "0"},
-            }
-        ],
-    )
-    one = "x.id = '${issue}'::bigint"
-    d.add(
-        issue_links(
-            table(
-                "Помилка",
-                'SELECT x.id AS "ID", p.slug AS "Проєкт", x.title AS "Помилка", x.culprit AS "Де",'
-                f' {LEVEL} AS "Рівень", i.count AS "Подій", x.first_seen AS "Вперше", i.last_seen AS "Востаннє",'
-                f' r.version AS "Реліз", {STATUS} AS "Статус" {ISSUES} AND {one}',
-            )
+                "queryType": "events",
+                "projectIds": ["${project}"],
+                "environments": [],
+                "eventsQuery": "event.type:error",
+                "eventsFields": ["release", "count()", "count_unique(issue)"],
+                "eventsSort": "count()",
+                "eventsSortDirection": "desc",
+                "eventsLimit": 20,
+            },
         ),
-        24,
-        4,
-    )
-    series = timeseries("Події", [], min=0, fill=30)
-    series["interval"] = "1h"
-    d.add(
-        on_umami(
-            series,
-            'SELECT $__timeGroupAlias(e.timestamp, $__interval, 0), count(*) AS "Події"'
-            f" FROM {GT}.issue_events_issueevent e WHERE e.issue_id = '${{issue}}'::bigint AND $__timeFilter(e.timestamp)"
-            " GROUP BY 1 ORDER BY 1",
-            fmt="time_series",
-        ),
-        24,
-        6,
-    )
-    last = (
-        f"(SELECT e.data FROM {GT}.issue_events_issueevent e WHERE e.issue_id = '${{issue}}'::bigint"
-        " ORDER BY e.timestamp DESC LIMIT 1)"
-    )
-    d.add(
-        table(
-            "Стек останньої події (найглибший виклик угорі)",
-            'SELECT f.n AS "#", f.frame->>\'filename\' AS "Файл", f.frame->>\'lineno\' AS "Рядок",'
-            " f.frame->>'function' AS \"Функція\", f.frame->>'context_line' AS \"Код\","
-            " CASE WHEN (f.frame->>'in_app')::boolean THEN 'так' ELSE '' END AS \"Наш код\""
-            f" FROM jsonb_array_elements({last}->'exception'->'values'->-1->'stacktrace'->'frames')"
-            " WITH ORDINALITY AS f(frame, n) ORDER BY f.n DESC",
-            description="Дані вже без персональних полів: GlitchTip вирізає їх до збереження.",
-        ),
-        24,
         10,
-    )
-    d.add(
-        table(
-            "Останні 30 подій",
-            'SELECT e.timestamp AS "Час", r.version AS "Реліз", e.data->>\'environment\' AS "Середовище",'
-            " coalesce(e.data->'exception'->'values'->-1->>'value', e.title) AS \"Повідомлення\","
-            " e.tags->>'browser' AS \"Браузер\", e.tags->>'os' AS \"Система\", e.tags->>'url' AS \"Адреса\""
-            f" FROM {GT}.issue_events_issueevent e LEFT JOIN {GT}.releases_release r ON r.id = e.release_id"
-            " WHERE e.issue_id = '${issue}'::bigint AND $__timeFilter(e.timestamp) ORDER BY e.timestamp DESC LIMIT 30",
-        ),
-        24,
         9,
     )
     return d
 
 
-DASHBOARDS = (overview, vps, projects, analytics, errors, error_detail)
+DASHBOARDS = (overview, vps, projects, analytics, errors)
 
 
 def build(out: Path) -> list[Path]:
