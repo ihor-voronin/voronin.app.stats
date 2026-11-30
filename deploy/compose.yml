@@ -1,0 +1,185 @@
+# Production on the shared VPS (vps-infra): written to /opt/stats/compose.yml by vps-infra's
+# scripts/deploy_app.py (deploy/project.toml). The edge Caddy serves HTTPS and reaches Grafana
+# by name on the `edge` network (deploy/site.caddy). Nothing else is reachable from outside.
+#
+#   stats-grafana   this repository's image: Grafana with our dashboards and data sources baked in
+#   stats-vm        VictoriaMetrics: every metric, scraped every 5 s, kept 30 days
+#   stats-node      node_exporter: the VPS itself (host network, listens on the stats gateway only)
+#   stats-cadvisor  every container: CPU, memory against mem_limit, network, disk IO
+#   stats-pgexp     postgres_exporter: database sizes, connections, the state of PostgreSQL
+#   stats-blackbox  is every service up from outside, how fast, when its TLS certificate ends
+#   stats-janitor   this image again: /opt/<slug> sizes, container health and restarts → textfile
+#
+# The memory budget is docs/plan.md § Memory: every service has a mem_limit (tests check it).
+name: stats
+
+x-logging: &logging # json-file, rotated: at most 3 × 10 MB per container
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  stats-grafana:
+    image: ${DEPLOY_IMAGE:-stats:local}
+    container_name: stats-grafana
+    environment:
+      GF_SERVER_DOMAIN: stats.voronin.app
+      GF_SERVER_ROOT_URL: https://stats.voronin.app/
+      GF_SECURITY_ADMIN_USER: admin
+      # Break-glass and API only: the login form is off, people sign in through id.voronin.app.
+      GF_SECURITY_ADMIN_PASSWORD: ${STATS_GRAFANA_ADMIN_PASSWORD:?}
+      GF_SECURITY_SECRET_KEY: ${STATS_GRAFANA_SECRET_KEY:?}
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: ${STATS_OIDC_CLIENT_ID:-}
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${STATS_OIDC_CLIENT_SECRET:-}
+    volumes:
+      - grafana:/var/lib/grafana # users, sessions, alert state; dashboards come from the image
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q '\"database\": *\"ok\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    depends_on: [stats-vm]
+    mem_limit: 256m
+    logging: *logging
+    networks: [edge, stats]
+    restart: unless-stopped
+
+  stats-vm:
+    image: victoriametrics/victoria-metrics:v1.157.0
+    container_name: stats-vm
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=30d
+      - -promscrape.config=/etc/vm/scrape.yml
+      - -promscrape.config.strictParse
+      # Real time: show the newest 5 s points instead of hiding the last 30 s (the default).
+      - -search.latencyOffset=5s
+      - -memory.allowedPercent=50
+      - -loggerLevel=WARN
+    volumes:
+      - vm:/storage
+      - ./scrape.yml:/etc/vm/scrape.yml:ro
+    mem_limit: 256m
+    logging: *logging
+    networks: [stats, edge] # edge: edge-caddy:2020/metrics
+    restart: unless-stopped
+
+  stats-node:
+    image: prom/node-exporter:v1.13.1
+    container_name: stats-node
+    # The host's own network and processes: the real eth0, every process. It listens only on
+    # the gateway of the `stats` network (ufw lets br-stats in to that port, nothing else).
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=172.30.0.1:9100
+      - --collector.textfile.directory=/textfile
+      - --collector.processes
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+|var/lib/containerd/.+)($|/)
+      - --collector.netdev.device-exclude=^(lo|veth.*|docker0)$
+      - --no-collector.arp
+      - --no-collector.bcache
+      - --no-collector.bonding
+      - --no-collector.btrfs
+      - --no-collector.fibrechannel
+      - --no-collector.infiniband
+      - --no-collector.ipvs
+      - --no-collector.nfs
+      - --no-collector.nfsd
+      - --no-collector.powersupplyclass
+      - --no-collector.rapl
+      - --no-collector.tapestats
+      - --no-collector.thermal_zone
+      - --no-collector.zfs
+    volumes:
+      - /:/host:ro,rslave
+      - ./textfile:/textfile:ro
+    mem_limit: 48m
+    logging: *logging
+    restart: unless-stopped
+
+  stats-cadvisor:
+    image: ghcr.io/google/cadvisor:v0.61.1
+    container_name: stats-cadvisor
+    privileged: true
+    devices: [/dev/kmsg]
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=5s
+      - --max_housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project
+      - --enable_load_reader=false
+      # Only what the dashboards use: cpu, memory, network, diskIO, oom events.
+      - --disable_metrics=advtcp,cpu_topology,cpuset,disk,hugetlb,memory_numa,percpu,perf_event,process,referenced_memory,resctrl,sched,tcp,udp
+      - --allow_dynamic_housekeeping=true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    mem_limit: 160m
+    logging: *logging
+    networks: [stats]
+    restart: unless-stopped
+
+  stats-pgexp:
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    container_name: stats-pgexp
+    env_file: [database.env] # STATS_DATABASE_URL: stats_app, a member of pg_monitor
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        DATA_SOURCE_NAME="$${STATS_DATABASE_URL}?sslmode=disable"
+        exec /bin/postgres_exporter --no-collector.wal --log.level=warn
+    mem_limit: 48m
+    logging: *logging
+    networks: [stats, pg]
+    restart: unless-stopped
+
+  stats-blackbox:
+    image: prom/blackbox-exporter:v0.29.1
+    container_name: stats-blackbox
+    command: ["--config.file=/etc/blackbox/blackbox.yml", "--log.level=warn"]
+    volumes:
+      - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    mem_limit: 32m
+    logging: *logging
+    networks: [stats]
+    restart: unless-stopped
+
+  stats-janitor:
+    image: ${DEPLOY_IMAGE:-stats:local}
+    container_name: stats-janitor
+    user: "0" # reads the Docker socket and du of every /opt/<slug>
+    entrypoint: ["/usr/local/bin/stats-janitor"]
+    volumes:
+      - /opt:/host/opt:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./textfile:/textfile
+    mem_limit: 32m
+    logging: *logging
+    network_mode: none
+    restart: unless-stopped
+
+volumes:
+  grafana:
+    name: stats-grafana
+  vm:
+    name: stats-vm
+
+networks:
+  edge:
+    external: true
+  pg:
+    external: true
+  stats:
+    name: stats
+    driver_opts:
+      com.docker.network.bridge.name: br-stats
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1

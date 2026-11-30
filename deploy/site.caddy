@@ -1,0 +1,30 @@
+# The site block of stats.voronin.app in vps-infra's edge Caddy (/opt/edge/sites/stats.caddy).
+# Everything here is behind the sign-in through id.voronin.app (Grafana's Generic OAuth). Later
+# stages add the only public paths: Umami's /script.js and /api/send, GlitchTip's ingest.
+stats.voronin.app {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Nothing of stats.voronin.app is for search engines (voronin.app.brand docs/guide/seo.md).
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond "User-agent: *
+Disallow: /
+" 200
+	}
+
+	# Grafana's own metrics are off (grafana.ini); never expose them if that changes.
+	respond /metrics 404
+
+	handle {
+		reverse_proxy stats-grafana:3000
+	}
+}

@@ -1,0 +1,28 @@
+[project]
+name = "voronin-app-stats"
+version = "0.1.0"
+description = "stats.voronin.app: the owner's panel (metrics, analytics, errors, alerts)"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "pyyaml>=6"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -p no:cacheprovider -m 'not integration'"
+markers = ["integration: needs Docker and builds the image (pytest -m integration)"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# PromQL and Ukrainian descriptions read better unbroken.
+"grafana/dashboards.py" = ["E501"]

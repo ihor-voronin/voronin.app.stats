@@ -1,3 +1,48 @@
 # stats.voronin.app
 
-Закрита панель власника voronin.app. План: [docs/plan.md](docs/plan.md).
+Закрита панель власника voronin.app: ресурси VPS у реальному часі (крок 5 с), споживання кожного проєкту, а далі — аналітика сайтів, помилки сервісів і сповіщення в Telegram. Вхід лише через id.voronin.app з роллю адміністратора.
+
+План з цифрами, бюджет пам'яті й етапи: **[docs/plan.md](docs/plan.md)**.
+
+**Стан (2026-11-30):** етап 2 (метрики й дашборди «Огляд», «VPS», «Проєкти») у роботі; чекає платформи (vps-infra) і OIDC-клієнта (id).
+
+## Що де
+
+```
+Dockerfile               stats:local — Grafana + наші дашборди, джерела даних, налаштування; stats-janitor
+grafana/dashboards.py    дашборди як код (збираються в образі; UI їх не змінює)
+grafana/grafana.ini      вхід через id.voronin.app, без форми входу, без публічних дашбордів
+grafana/provisioning/    джерело даних VictoriaMetrics (uid vm), постачальник дашбордів
+janitor/stats-janitor.sh /opt/<slug>, healthcheck і перезапуски контейнерів → textfile node_exporter
+deploy/compose.yml       увесь стек; кожен контейнер з mem_limit і ротацією логів
+deploy/scrape.yml        що скрейпить VictoriaMetrics і як мітить slug
+deploy/blackbox.yml      перевірка сервісів ззовні
+deploy/site.caddy        сайт у edge Caddy: noindex, robots.txt, Grafana
+deploy/project.toml      що потрібно спільному деплою vps-infra
+deploy/secrets/          git-crypt: ключ деплою, server.toml, prod.env, database.env
+tests/                   правила деплою, дашборди; -m integration — образ Grafana
+```
+
+## Як працює `slug`
+
+Метрики кожного контейнера отримують мітку `slug`: частину назви до першого `-` (`dndsheet-app` → `dndsheet`, `id-zitadel` → `id`, `edge-caddy` → `edge`, `pg`, `kv`). Запити edge Caddy — за доменом (`<slug>.voronin.app`, `dnd.voronin.app` → `dndsheet`). Тому новий проєкт з'являється в «Проєктах» сам, щойно запуститься. У перевірку ззовні його додають рядком у `deploy/scrape.yml` (job `blackbox`).
+
+## Команди
+
+```bash
+uv sync
+uv run pytest                               # правила деплою, дашборди
+docker build --target runtime -t stats:local . && uv run pytest -m integration
+python grafana/dashboards.py out            # JSON дашбордів у out/, щоб подивитися
+```
+
+## Перший деплой
+
+1. GitHub: Actions secret `GIT_CRYPT_KEY` = вміст `deploy/secrets/local/GIT_CRYPT_KEY.txt` (base64 `git-crypt export-key`; файл не в git). Вписує власник.
+2. vps-infra: `projects/stats.toml`, `terraform apply`, platform deploy (база, ролі, ключ), метрики Caddy, правило ufw (docs/plan.md, «Хто що робить»).
+3. id: OIDC-клієнт Grafana → `STATS_OIDC_CLIENT_ID`/`STATS_OIDC_CLIENT_SECRET` у `deploy/secrets/prod.env`.
+4. Змінна репозиторію `DEPLOY_ENABLED` = `true`; далі кожен merge у main після зеленого CI деплоїться сам. Кнопка Rollback — у Actions.
+
+## Захист
+
+Як в інших репозиторіях voronin.app: `.github/rulesets/main.json` (лише PR, зелені `checks` і `integration`, squash) і `main-merge.json` (зливає лише власник). Імпорт: Settings → Rules → Rulesets → New ruleset → Import a ruleset.

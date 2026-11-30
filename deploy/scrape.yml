@@ -1,0 +1,91 @@
+# What VictoriaMetrics (stats-vm) scrapes, and how often. → /opt/stats/scrape.yml
+#
+# Every metric of a project carries `slug`: the part of the container name before the first
+# `-` (dndsheet-app → dndsheet, id-zitadel → id, edge-caddy → edge; pg and kv are their own),
+# and for Caddy the domain (<slug>.voronin.app; dnd.voronin.app is dndsheet). Dashboards and
+# alerts group by it, so a new project shows up by itself once its containers run.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  # The VPS: CPU per core, steal, iowait, memory, swap, disk, network, processes, PSI, and the
+  # textfile written by stats-janitor (and later by vps-infra's backup.sh).
+  - job_name: node
+    static_configs:
+      - targets: ["172.30.0.1:9100"]
+        labels: { instance: vps }
+
+  # Every container (cAdvisor). Only named containers, plus the root cgroup for the totals.
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["stats-cadvisor:8080"]
+        labels: { instance: vps }
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "container_(cpu_usage_seconds_total|memory_working_set_bytes|memory_usage_bytes|memory_rss|memory_swap|spec_memory_limit_bytes|network_(receive|transmit)_(bytes|packets|errors)_total|blkio_device_usage_total|fs_(reads|writes)_bytes_total|start_time_seconds|last_seen|oom_events_total|tasks_state)|machine_.*"
+        action: keep
+      - source_labels: [name, id]
+        regex: ";/.+" # unnamed cgroups (system slices); the root cgroup "/" stays
+        action: drop
+      - source_labels: [name]
+        regex: "([a-z0-9]+)(-.*)?"
+        target_label: slug
+      - regex: "container_label_com_docker_compose_project|image"
+        action: labeldrop
+
+  # The edge Caddy: requests per domain, status codes, latency histograms (vps-infra's
+  # Caddyfile has `metrics { per_host }` and an internal `http://:2020 { metrics }`).
+  - job_name: caddy
+    static_configs:
+      - targets: ["edge-caddy:2020"]
+        labels: { instance: edge }
+    metric_relabel_configs:
+      - source_labels: [host]
+        regex: "([a-z0-9]+)\\.voronin\\.app"
+        target_label: slug
+      - source_labels: [host]
+        regex: "dnd\\.voronin\\.app"
+        target_label: slug
+        replacement: dndsheet
+      - source_labels: [host]
+        regex: "voronin\\.app"
+        target_label: slug
+        replacement: home
+
+  # PostgreSQL: sizes and connections per database (datname is the slug), its own state.
+  - job_name: postgres
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ["stats-pgexp:9187"]
+        labels: { instance: pg }
+
+  # Every service from outside (add a project here when it goes live: voronin.app, homebrew,
+  # lol, media are not yet), through the public name: up, status, latency, TLS expiry.
+  - job_name: blackbox
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    metrics_path: /probe
+    params: { module: [http_2xx] }
+    static_configs:
+      - targets: ["https://id.voronin.app/debug/healthz"]
+        labels: { slug: id }
+      - targets: ["https://dnd.voronin.app/healthz"]
+        labels: { slug: dndsheet }
+      - targets: ["https://stats.voronin.app/api/health"]
+        labels: { slug: stats }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: stats-blackbox:9115
+
+  # VictoriaMetrics itself: free disk, ingestion, series count.
+  - job_name: vm
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["localhost:8428"]
+        labels: { instance: stats-vm }
