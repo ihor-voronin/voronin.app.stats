@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """stats-board: the pinned status of voronin.app in the owner's Telegram chat.
 
+It also delivers Grafana's alerts (a webhook on :8080): one message per alert, deleted once the
+alert resolves, so the chat holds only what is wrong now.
+
 Every minute it gathers the state (VictoriaMetrics; Grafana for alerts, GA4 and Sentry, every
 5 minutes for the two SaaS) and edits one message of @voronin_stats_bot in place. At 05:00 Kyiv
 it sends a fresh one, pins it and deletes yesterday's. Telegram's own HTML only (no CSS), so the
@@ -20,17 +23,20 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.environ.get("STATS_LIB", str(Path(__file__).resolve().parents[1] / "grafana")))
-from dashboards import GA_PROPERTY, sentry_issues  # noqa: E402  (one source for the GA/Sentry queries)
+from dashboards import GA_PROPERTY, SENTRY_ISSUES, sentry_issues  # noqa: E402  (one source for the GA/Sentry queries)
 
 KYIV = ZoneInfo("Europe/Kyiv")
 NEW_DAY_HOUR = 5
@@ -86,8 +92,10 @@ def num(value: float | int | None, suffix: str = "") -> str:
     return "—" if value is None else f"{value:.0f}{suffix}"
 
 
-def mbit(bits: float | None) -> str:
-    return "—" if bits is None else f"{bits / 1e6:.1f}"
+def speed(bits: float | None) -> str:
+    if bits is None:
+        return "—"
+    return f"{bits / 1e6:.1f} Мбіт/с" if bits >= 1e6 else f"{bits / 1e3:.0f} кбіт/с"
 
 
 def age(seconds: float) -> str:
@@ -133,7 +141,7 @@ def render(s: Snapshot, now: dt.datetime) -> str:
             vps.append(f"{label:<8}{'—':>16}")
         else:
             vps.append(f"{label:<8}{bar(value)} {value:>3.0f} %{mark(value, warn, danger)}")
-    vps.append(f"{'Мережа':<8}↓ {mbit(s.net_in)}  ↑ {mbit(s.net_out)} Мбіт/с")
+    vps.append(f"{'Мережа':<8}↓ {speed(s.net_in)}  ↑ {speed(s.net_out)}")
     lines += ["<b>VPS</b>", "<pre>" + e("\n".join(vps)) + "</pre>", ""]
 
     if s.projects:
@@ -286,6 +294,24 @@ class Sources:
                     out[host] = out.get(host, 0) + int(float(count))
         return out
 
+    def sentry_recent(self, minutes: int = 15, limit: int = 5) -> list[dict[str, str]]:
+        """The issues with events in the last minutes, newest first: what a Sentry alert is about."""
+        query = {
+            "datasource": {"type": "grafana-sentry-datasource", "uid": "sentry"},
+            **sentry_issues(f"lastSeen:-{minutes}m", sort="date", limit=limit, projects=[]),
+        }
+        body = {"from": f"now-{minutes}m", "to": "now", "queries": [{"refId": "A", **query}]}
+        r = self._get(f"{self.grafana}/api/ds/query", body, grafana=True)
+        out = []
+        for frame in r["results"]["A"].get("frames", []):
+            names = [f["name"] for f in frame["schema"]["fields"]]
+            columns = dict(zip(names, frame["data"]["values"], strict=False))
+            for i in range(len(columns.get("Title", []))):
+                out.append(
+                    {k: str(columns[k][i]) for k in ("Title", "Permalink", "Project.Slug", "Count") if k in columns}
+                )
+        return out[:limit]
+
     def sentry_new_issues(self) -> int | None:
         query = {
             "datasource": {"type": "grafana-sentry-datasource", "uid": "sentry"},
@@ -343,7 +369,9 @@ def collect(src: Sources, saas: bool, last: Snapshot | None) -> Snapshot:
     s.pg_conn = attempt(
         "pg", lambda: src.scalar("sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) * 100")
     )
-    if saas or last is None:
+    # Every SAAS_EVERY minutes, and every minute while a number is missing (Grafana starting).
+    missing = last is None or None in (last.online, last.users_today, last.views_today, last.new_errors)
+    if saas or missing:
         s.online = attempt("ga realtime", lambda: src.ga("activeUsers", mode="realtime", since="now-30m"))
         s.users_today = attempt("ga users", lambda: src.ga("activeUsers"))
         s.views_today = attempt("ga views", lambda: src.ga("screenPageViews"))
@@ -393,6 +421,11 @@ class Telegram:
         )  # fmt: skip
         return msg["message_id"]
 
+    def notify(self, text: str) -> int:
+        """An alert: with sound (Grafana's night quiet hours already held warnings back)."""
+        msg = self.call("sendMessage", text=text, parse_mode="HTML", link_preview_options={"is_disabled": True})
+        return msg["message_id"]
+
     def edit(self, message_id: int, text: str) -> None:
         try:
             self.call(
@@ -413,6 +446,98 @@ class Telegram:
             log.info("delete %s: %s", message_id, exc.description)
             with contextlib.suppress(TelegramError):
                 self.call("unpinChatMessage", message_id=message_id)
+
+
+# --- Alerts: Grafana's webhook → one message per alert, deleted once it resolves ------------------
+
+REMIND_AFTER = 3.5 * 3600  # Grafana repeats a firing alert every 4 h: then the message is re-sent
+
+
+def alert_text(alert: dict[str, Any], issues: list[dict[str, str]] | None = None) -> str:
+    labels, notes = alert.get("labels", {}), alert.get("annotations", {})
+    rule = labels.get("rulename") or labels.get("alertname", "")
+    summary = notes.get("summary") or f"{rule}: немає даних або запит не вдався"
+    dot = "🔴" if labels.get("severity") == "critical" else "🟠"
+    link = notes.get("link")
+    text = f"{dot} {html.escape(summary, quote=False)}"
+    text += f' · <a href="{html.escape(link)}">панель</a>' if link else ""
+    if labels.get("source") == "sentry":
+        for issue in issues or []:
+            title = html.escape(issue.get("Title", "")[:120], quote=False)
+            url = issue.get("Permalink", "")
+            name = f'<a href="{html.escape(url)}">{title}</a>' if url.startswith("https://") else title
+            where = html.escape(issue.get("Project.Slug", ""), quote=False)
+            text += f"\n• {name} · {where} · {issue.get('Count', '?')} раз"
+        text += f'\n<a href="{SENTRY_ISSUES}?statsPeriod=24h">усі в Sentry</a>'
+    return text
+
+
+class Alerts:
+    """Remembers which message tells about which alert (Grafana's fingerprint), in /state."""
+
+    def __init__(self, tg: Telegram, path: Path, sentry: Callable[[], list[dict[str, str]]] | None = None) -> None:
+        self.tg, self.path, self.sentry = tg, path, sentry
+        self.lock = threading.Lock()
+        self.sent: dict[str, dict[str, float]] = load(path)
+
+    def handle(self, payload: dict[str, Any], now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self.lock:
+            for alert in payload.get("alerts", []):
+                fp = alert.get("fingerprint") or json.dumps(alert.get("labels", {}), sort_keys=True)
+                known = self.sent.get(fp)
+                if alert.get("status") == "resolved":
+                    if known is None:
+                        continue
+                    del self.sent[fp]
+                    # Sentry's alert passes with its 15-minute window: what broke stays readable.
+                    if alert.get("labels", {}).get("resolve") != "silent":
+                        self.tg.delete(int(known["id"]))
+                    continue
+                if known and now - known["at"] < REMIND_AFTER:
+                    continue  # the group got a new member: this one is already in the chat
+                issues = None
+                if alert.get("labels", {}).get("source") == "sentry" and self.sentry:
+                    try:
+                        issues = self.sentry()
+                    except Exception as exc:  # the alert goes out anyway, with the link to Sentry
+                        log.warning("sentry issues: %s", exc)
+                message_id = self.tg.notify(alert_text(alert, issues))
+                if known:
+                    self.tg.delete(int(known["id"]))  # the reminder replaces the old message
+                self.sent[fp] = {"id": message_id, "at": now}
+            save(self.path, self.sent)
+
+
+def serve(alerts: Alerts, wake: threading.Event, port: int = 8080) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path != "/grafana":
+                self.send_error(404)
+                return
+            try:
+                payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                alerts.handle(payload)
+                wake.set()  # the pinned status shows the change right away
+                self.send_response(200)
+            except TelegramError as exc:
+                log.warning("alert to telegram: %s", exc.description)
+                self.send_response(502)  # Grafana retries
+            except Exception:
+                log.exception("alert webhook")
+                self.send_response(500)
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200 if self.path == "/healthz" else 404)
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 # --- The loop -------------------------------------------------------------------------------------
@@ -468,24 +593,28 @@ def main() -> None:
     )
     path = Path(os.environ.get("STATS_BOARD_STATE", "/state/board.json"))
     state = load(path)
+    wake = threading.Event()
+    serve(Alerts(tg, path.with_name("alerts.json"), src.sentry_recent), wake)
     last: Snapshot | None = None
     minute = 0
     while True:
         started = time.time()
         now = dt.datetime.now(KYIV)
-        snap = collect(src, saas=minute % SAAS_EVERY == 0, last=last)
         try:
+            snap = collect(src, saas=minute % SAAS_EVERY == 0, last=last)
             state = tick(tg, render(snap, now), now, state)
             save(path, state)
+            last = snap
         except TelegramError as exc:
             log.warning("telegram: %s", exc.description)
             if exc.retry_after:
                 time.sleep(exc.retry_after)
-        except OSError as exc:
-            log.warning("telegram: %s", exc)
-        last, minute = snap, minute + 1
-        # On the minute: the next update lands as the clock in the message turns over.
-        time.sleep(max(1.0, 60 - (time.time() % 60)) if time.time() - started < 59 else 1.0)
+        except Exception:  # never a crash loop: log it and try again next minute
+            log.exception("tick failed")
+        minute += 1
+        # On the minute (the clock in the message turns over), or at once when an alert arrives.
+        wake.wait(max(1.0, 60 - (time.time() % 60)) if time.time() - started < 59 else 1.0)
+        wake.clear()
 
 
 if __name__ == "__main__":

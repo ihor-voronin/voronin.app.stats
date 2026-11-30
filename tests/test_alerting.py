@@ -66,15 +66,20 @@ def test_compose_passes_the_secrets_to_grafana():
 
 def test_policy(config):
     (policy,) = config["policies"]
+    assert policy["receiver"] == "stats-board"
     assert policy["repeat_interval"] == "4h" and policy["group_by"] == ["alertname", "slug"]
-    quiet = {tuple(map(tuple, r["object_matchers"])): r["mute_time_intervals"] for r in policy["routes"]}
-    assert quiet[(("severity", "=", "warning"),)] == ["night"]
-    assert all("critical" not in str(m) for m in quiet)  # critical alerts always ring
+    routes = {tuple(map(tuple, r["object_matchers"])): r for r in policy["routes"]}
+    assert routes[(("severity", "=", "warning"),)]["mute_time_intervals"] == ["night"]
+    assert routes[(("channel", "=", "direct"),)]["receiver"] == "telegram-direct"
+    assert all("critical" not in str(m) for m in routes)  # critical alerts always ring
     (night,) = config["muteTimes"]
     assert night["time_intervals"][0]["location"] == "Europe/Kyiv"
     points = {p["name"]: p["receivers"][0] for p in config["contactPoints"]}
-    assert points["telegram"]["disableResolveMessage"] is False
-    assert points["telegram-once"]["disableResolveMessage"] is True
+    assert points["stats-board"]["type"] == "webhook"
+    assert points["stats-board"]["settings"]["url"] == "http://stats-board:8080/grafana"
+    assert points["telegram-direct"]["type"] == "telegram"
+    direct = [r["uid"] for r in rules(config) if r["labels"].get("channel") == "direct"]
+    assert direct == ["board-down"]
 
 
 def test_cadvisor_metrics_are_kept_by_the_scrape_filter(config):

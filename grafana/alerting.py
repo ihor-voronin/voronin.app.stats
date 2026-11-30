@@ -72,6 +72,7 @@ def rule(
     hold: str = "0s",
     link: str = "/d/overview",
     no_data: str = "OK",
+    labels: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """A VictoriaMetrics rule: the PromQL value per series, compared with the limit."""
     return {
@@ -82,7 +83,7 @@ def rule(
         "for": hold,
         "noDataState": no_data,
         "execErrState": "Error",
-        "labels": {"severity": severity},
+        "labels": {"severity": severity, **(labels or {})},
         "annotations": {"summary": summary, "link": SITE + link},
         "isPaused": False,
     }
@@ -290,6 +291,20 @@ def platform_rules() -> list[dict[str, Any]]:
             hold="2m",
             link="/d/platform",
         ),
+        # The one rule that can't go through stats-board: Grafana tells Telegram itself.
+        rule(
+            "board-down",
+            "stats-board не працює",
+            'max(stats_container_up{name="stats-board"} * (stats_container_health{name="stats-board"} == bool 1))',
+            "lt",
+            1,
+            summary="stats-board не працює: сповіщення й закріплений стан у Telegram не оновлюються",
+            severity="critical",
+            hold="3m",
+            link="/d/platform",
+            no_data="Alerting",
+            labels={"channel": "direct"},
+        ),
     ]
 
 
@@ -332,11 +347,17 @@ def sentry_rule() -> dict[str, Any]:
         "noDataState": "OK",
         # Sentry's API hiccups shouldn't ring; the dashboard shows the data source state anyway.
         "execErrState": "KeepLast",
-        "labels": {"severity": "warning", "resolve": "silent"},
+        # source=sentry: stats-board adds the issues themselves, each a link into Sentry.
+        "labels": {"severity": "warning", "resolve": "silent", "source": "sentry"},
         "annotations": {"summary": f"Sentry: {value('B')} подій помилок за 15 хв", "link": SITE + "/d/errors"},
         "isPaused": False,
     }
 
+
+# Every alert goes to stats-board (board/stats_board.py), which sends it to Telegram and deletes
+# the message once the alert resolves; Sentry's (resolve=silent) stay. Only «stats-board не
+# працює» goes to Telegram directly, through this template.
+BOARD_WEBHOOK = "http://stats-board:8080/grafana"
 
 TEMPLATE = """{{ define "tg.alert" -}}
 {{ if .Annotations.summary }}{{ .Annotations.summary }}{{ else }}{{ .Labels.rulename }}: немає даних або запит не вдався{{ end }}
@@ -348,6 +369,15 @@ TEMPLATE = """{{ define "tg.alert" -}}
 {{ end }}{{ range .Alerts.Resolved }}✅ минуло: {{ template "tg.alert" . }}
 {{ end }}
 {{- end }}"""
+
+
+def board_receiver() -> dict[str, Any]:
+    return {
+        "uid": "stats-board",
+        "type": "webhook",
+        "disableResolveMessage": False,  # the board deletes the message on «resolved»
+        "settings": {"url": BOARD_WEBHOOK, "httpMethod": "POST", "maxAlerts": 0},
+    }
 
 
 def receiver(uid: str, *, resolved: bool) -> dict[str, Any]:
@@ -371,9 +401,8 @@ def provisioning() -> dict[str, Any]:
         "apiVersion": 1,
         "templates": [{"orgId": 1, "name": "telegram", "template": TEMPLATE}],
         "contactPoints": [
-            {"orgId": 1, "name": "telegram", "receivers": [receiver("telegram", resolved=True)]},
-            # Sentry's 15-minute window passes by itself: «минуло» there would be noise.
-            {"orgId": 1, "name": "telegram-once", "receivers": [receiver("telegram-once", resolved=False)]},
+            {"orgId": 1, "name": "stats-board", "receivers": [board_receiver()]},
+            {"orgId": 1, "name": "telegram-direct", "receivers": [receiver("telegram-direct", resolved=True)]},
         ],
         "muteTimes": [
             {
@@ -390,19 +419,15 @@ def provisioning() -> dict[str, Any]:
         "policies": [
             {
                 "orgId": 1,
-                "receiver": "telegram",
+                "receiver": "stats-board",
                 "group_by": ["alertname", "slug"],
                 "group_wait": "30s",
                 "group_interval": "5m",
                 "repeat_interval": REPEAT,
                 "routes": [
+                    {"receiver": "telegram-direct", "object_matchers": [["channel", "=", "direct"]]},
                     {
-                        "receiver": "telegram-once",
-                        "object_matchers": [["resolve", "=", "silent"]],
-                        "mute_time_intervals": ["night"],
-                    },
-                    {
-                        "receiver": "telegram",
+                        "receiver": "stats-board",
                         "object_matchers": [["severity", "=", "warning"]],
                         "mute_time_intervals": ["night"],
                     },
