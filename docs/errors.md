@@ -24,10 +24,10 @@ GlitchTip на stats.voronin.app збирає винятки бекендів і
 import sentry_sdk
 
 sentry_sdk.init(
-    dsn=os.environ["DND_SENTRY_DSN"],          # з deploy/secrets, не з коду
-    release=os.environ.get("DND_RELEASE"),      # git sha або версія: групує помилки за релізами
+    dsn=os.environ["DND_SENTRY_DSN"],  # з deploy/secrets, не з коду
+    release=os.environ.get("DND_RELEASE"),  # git sha або версія: групує помилки за релізами
     environment="production",
-    traces_sample_rate=0,                       # лише помилки, без performance
+    traces_sample_rate=0,  # лише помилки, без performance
 )
 ```
 
