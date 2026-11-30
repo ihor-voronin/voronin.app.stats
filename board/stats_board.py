@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -35,7 +36,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.environ.get("STATS_LIB", str(Path(__file__).resolve().parents[1] / "grafana")))
-from dashboards import GA_PROPERTY, sentry_issues  # noqa: E402  (one source for the GA/Sentry queries)
+from dashboards import GA_PROPERTY, SENTRY_ISSUES, sentry_issues  # noqa: E402  (one source for the GA/Sentry queries)
 
 KYIV = ZoneInfo("Europe/Kyiv")
 NEW_DAY_HOUR = 5
@@ -293,6 +294,24 @@ class Sources:
                     out[host] = out.get(host, 0) + int(float(count))
         return out
 
+    def sentry_recent(self, minutes: int = 15, limit: int = 5) -> list[dict[str, str]]:
+        """The issues with events in the last minutes, newest first: what a Sentry alert is about."""
+        query = {
+            "datasource": {"type": "grafana-sentry-datasource", "uid": "sentry"},
+            **sentry_issues(f"lastSeen:-{minutes}m", sort="date", limit=limit, projects=[]),
+        }
+        body = {"from": f"now-{minutes}m", "to": "now", "queries": [{"refId": "A", **query}]}
+        r = self._get(f"{self.grafana}/api/ds/query", body, grafana=True)
+        out = []
+        for frame in r["results"]["A"].get("frames", []):
+            names = [f["name"] for f in frame["schema"]["fields"]]
+            columns = dict(zip(names, frame["data"]["values"], strict=False))
+            for i in range(len(columns.get("Title", []))):
+                out.append(
+                    {k: str(columns[k][i]) for k in ("Title", "Permalink", "Project.Slug", "Count") if k in columns}
+                )
+        return out[:limit]
+
     def sentry_new_issues(self) -> int | None:
         query = {
             "datasource": {"type": "grafana-sentry-datasource", "uid": "sentry"},
@@ -434,21 +453,30 @@ class Telegram:
 REMIND_AFTER = 3.5 * 3600  # Grafana repeats a firing alert every 4 h: then the message is re-sent
 
 
-def alert_text(alert: dict[str, Any]) -> str:
+def alert_text(alert: dict[str, Any], issues: list[dict[str, str]] | None = None) -> str:
     labels, notes = alert.get("labels", {}), alert.get("annotations", {})
     rule = labels.get("rulename") or labels.get("alertname", "")
     summary = notes.get("summary") or f"{rule}: немає даних або запит не вдався"
     dot = "🔴" if labels.get("severity") == "critical" else "🟠"
     link = notes.get("link")
     text = f"{dot} {html.escape(summary, quote=False)}"
-    return text + (f' · <a href="{html.escape(link)}">панель</a>' if link else "")
+    text += f' · <a href="{html.escape(link)}">панель</a>' if link else ""
+    if labels.get("source") == "sentry":
+        for issue in issues or []:
+            title = html.escape(issue.get("Title", "")[:120], quote=False)
+            url = issue.get("Permalink", "")
+            name = f'<a href="{html.escape(url)}">{title}</a>' if url.startswith("https://") else title
+            where = html.escape(issue.get("Project.Slug", ""), quote=False)
+            text += f"\n• {name} · {where} · {issue.get('Count', '?')} раз"
+        text += f'\n<a href="{SENTRY_ISSUES}?statsPeriod=24h">усі в Sentry</a>'
+    return text
 
 
 class Alerts:
     """Remembers which message tells about which alert (Grafana's fingerprint), in /state."""
 
-    def __init__(self, tg: Telegram, path: Path) -> None:
-        self.tg, self.path = tg, path
+    def __init__(self, tg: Telegram, path: Path, sentry: Callable[[], list[dict[str, str]]] | None = None) -> None:
+        self.tg, self.path, self.sentry = tg, path, sentry
         self.lock = threading.Lock()
         self.sent: dict[str, dict[str, float]] = load(path)
 
@@ -468,7 +496,13 @@ class Alerts:
                     continue
                 if known and now - known["at"] < REMIND_AFTER:
                     continue  # the group got a new member: this one is already in the chat
-                message_id = self.tg.notify(alert_text(alert))
+                issues = None
+                if alert.get("labels", {}).get("source") == "sentry" and self.sentry:
+                    try:
+                        issues = self.sentry()
+                    except Exception as exc:  # the alert goes out anyway, with the link to Sentry
+                        log.warning("sentry issues: %s", exc)
+                message_id = self.tg.notify(alert_text(alert, issues))
                 if known:
                     self.tg.delete(int(known["id"]))  # the reminder replaces the old message
                 self.sent[fp] = {"id": message_id, "at": now}
@@ -560,7 +594,7 @@ def main() -> None:
     path = Path(os.environ.get("STATS_BOARD_STATE", "/state/board.json"))
     state = load(path)
     wake = threading.Event()
-    serve(Alerts(tg, path.with_name("alerts.json")), wake)
+    serve(Alerts(tg, path.with_name("alerts.json"), src.sentry_recent), wake)
     last: Snapshot | None = None
     minute = 0
     while True:

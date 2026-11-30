@@ -165,3 +165,36 @@ def test_sentry_alerts_stay(tmp_path):
 def test_no_data_alert_has_a_text():
     text = board.alert_text({"labels": {"alertname": "DatasourceNoData", "rulename": "Диск VPS"}, "annotations": {}})
     assert text == "🟠 Диск VPS: немає даних або запит не вдався"
+
+
+def test_sentry_alert_links_the_issues(tmp_path):
+    tg = FakeTelegram()
+    issues = [
+        {
+            "Title": "KeyError: 'sheet' <x>",
+            "Permalink": "https://voronin-app.sentry.io/issues/42/",
+            "Project.Slug": "dnd-api",
+            "Count": "3",
+        },
+        {"Title": "TypeError", "Permalink": "", "Project.Slug": "dnd-web", "Count": "1"},
+    ]
+    alerts = board.Alerts(tg, tmp_path / "alerts.json", lambda: issues)
+    alerts.handle({"alerts": [alert("s", resolve="silent", source="sentry", severity="warning")]}, now=0)
+    text = tg.texts[0]
+    assert (
+        "• <a href=\"https://voronin-app.sentry.io/issues/42/\">KeyError: 'sheet' &lt;x&gt;</a> · dnd-api · 3 раз"
+        in text
+    )
+    assert "• TypeError · dnd-web · 1 раз" in text
+    assert text.endswith('<a href="https://voronin-app.sentry.io/issues/?statsPeriod=24h">усі в Sentry</a>')
+
+
+def test_sentry_alert_goes_out_when_sentry_fails(tmp_path):
+    def broken():
+        raise OSError("down")
+
+    tg = FakeTelegram()
+    board.Alerts(tg, tmp_path / "alerts.json", broken).handle(
+        {"alerts": [alert("s", resolve="silent", source="sentry")]}, now=0
+    )
+    assert tg.calls == [("notify", 101)] and "усі в Sentry" in tg.texts[0]

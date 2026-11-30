@@ -347,7 +347,8 @@ def sentry_rule() -> dict[str, Any]:
         "noDataState": "OK",
         # Sentry's API hiccups shouldn't ring; the dashboard shows the data source state anyway.
         "execErrState": "KeepLast",
-        "labels": {"severity": "warning", "resolve": "silent"},
+        # source=sentry: stats-board adds the issues themselves, each a link into Sentry.
+        "labels": {"severity": "warning", "resolve": "silent", "source": "sentry"},
         "annotations": {"summary": f"Sentry: {value('B')} подій помилок за 15 хв", "link": SITE + "/d/errors"},
         "isPaused": False,
     }
