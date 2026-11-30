@@ -54,7 +54,8 @@ services:
     depends_on: [stats-vm]
     # Grafana 13 holds ~140 MB itself plus ~100 MB of its binary in page cache: at 256m the
     # binary kept being evicted and re-read (2 MB/s of reads, 17 % CPU). Measured 2026-11-30.
-    mem_limit: 320m
+    # With alerting and the GA/Sentry plugins its working set sits at ~295 MB: 384m.
+    mem_limit: 384m
     logging: *logging
     networks: [edge, stats, pg]
     restart: unless-stopped
@@ -247,7 +248,8 @@ services:
       timeout: 6s
       retries: 8
       start_period: 120s # migrations and partitions on the first start
-    mem_limit: 384m
+    # No service sends here any more (all on Sentry) and it's leaving the stack: 320m until then.
+    mem_limit: 320m
     logging: *logging
     networks: [edge, pg]
     restart: unless-stopped

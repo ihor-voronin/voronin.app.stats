@@ -89,8 +89,8 @@ def rule(
 
 
 def platform_rules() -> list[dict[str, Any]]:
-    errors_5xx = f'sum by (slug) (increase(caddy_http_request_duration_seconds_count{{{PROXY},code=~"5.."}}[5m]))'
-    all_requests = f"sum by (slug) (increase(caddy_http_request_duration_seconds_count{{{PROXY}}}[5m]))"
+    errors_5xx = f'sum by (slug) (increase(caddy_http_request_duration_seconds_count{{{PROXY},code=~"5.."}}[2m]))'
+    all_requests = f"sum by (slug) (increase(caddy_http_request_duration_seconds_count{{{PROXY}}}[2m]))"
     return [
         # --- Сервіси ---
         rule(
@@ -109,9 +109,10 @@ def platform_rules() -> list[dict[str, Any]]:
             f"({errors_5xx} >= 5) and ({errors_5xx} / {all_requests} > 0.05)",
             "gt",
             0,
-            summary=f"{{{{ .Labels.slug }}}}: {value()} відповідей 5xx за 5 хв (понад 5 % запитів)",
+            summary=f"{{{{ .Labels.slug }}}}: 5xx уже 3 хв поспіль ({value()} за останні 2 хв, понад 5 % запитів)",
             severity="critical",
-            hold="1m",
+            # A deploy restarts a container: Caddy answers 502 for ~30 s. Only longer runs ring.
+            hold="3m",
             link="/d/projects",
         ),
         rule(
