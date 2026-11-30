@@ -1,63 +1,45 @@
 # Аналітика: як підключити сервіс
 
-Umami на stats.voronin.app рахує перегляди й події без cookies, без IP і без персональних даних. Правила (що можна міряти, які події в якого сервісу) — у [voronin.app.brand docs/guide/analytics.md](https://github.com/ihor-voronin/voronin.app.brand/blob/main/docs/guide/analytics.md). Тут — лише як під'єднатися. Дивитися дані — у Grafana, дашборд «Аналітика».
+**Рішення власника (2026-11-30):** аналітика сайтів — **Google Analytics 4**, лише після згоди людини (банер бренду). Umami, що працював до цього, прибираємо, щойно сервіси перейдуть. Правила (що можна міряти, події кожного сервісу, приватність) — у [voronin.app.brand docs/guide/analytics.md](https://github.com/ihor-voronin/voronin.app.brand/blob/main/docs/guide/analytics.md); тут — лише як під'єднатися.
 
-## Сайти
+## Потоки
 
-| Сервіс | `data-website-id` | Що підключати |
+Один property GA4 «voronin.app», окремий web stream на сервіс. Ідентифікатори не секретні (вони в HTML кожної сторінки).
+
+| Сервіс | Measurement ID | Що надсилати |
 | --- | --- | --- |
-| voronin.app | `21c77133-09c3-41dd-9496-38161c3b5c16` | перегляди, `project-open` |
-| dnd.voronin.app | `0daa3a42-deef-4b01-ab3c-39855abe2c78` | перегляди (довідник і SPA), події майстра, PDF, поширення, пошук |
-| homebrew.voronin.app | `b9191e6d-0305-4532-a5d7-817fa5d4a000` | перегляди, `entry-create`, `entry-publish`, `library-add` |
-| lol.voronin.app | `0f8493d5-eead-43d3-bd2b-dfa3ff516c61` | лише головна |
-| id.voronin.app, media | — | без скрипта: лише серверні лічильники (`/metrics`) |
+| voronin.app | `G-LSRFLNR8EX` | перегляди, `project_open` {slug} |
+| dnd.voronin.app | `G-R4FJXTZ27P` | перегляди (довідник і SPA, шаблони шляхів), `wizard_step` {step}, `character_create`, `pdf_export`, `share_create`, `kb_search` (без тексту) |
+| homebrew.voronin.app | `G-GPPV5V3XB1` | перегляди (шаблони шляхів), `entry_create` {kind}, `entry_publish` {kind}, `library_add` |
+| lol.voronin.app | `G-4ZB8NMPYG0` | лише головна |
+| id.voronin.app, «Дім», media | — | без клієнтської аналітики; id має серверні лічильники (`/metrics`, «Огляд») |
 
-Ідентифікатори не секретні (вони стоять у HTML кожної сторінки). Їх створює stats-janitor; новий сервіс — рядок у `STATS_UMAMI_SITES` у `deploy/compose.yml` і в цій таблиці.
-
-## Скрипт
-
-На сторінках, де аналітика дозволена (не на вході, акаунті й приватних сторінках):
+## Підключення: лише через банер згоди
 
 ```html
-<script defer src="https://stats.voronin.app/script.js"
-        data-website-id="<id з таблиці>"
-        data-domains="dnd.voronin.app"
-        data-do-not-track="true"
-        data-exclude-search="true"></script>
+<script defer src="/static/consent.js"
+        data-ga="G-…"
+        data-privacy="https://id.voronin.app/privacy"></script>
 ```
 
-- `data-domains` — лише прод: локально й на preview скрипт нічого не шле.
-- `data-do-not-track="true"` — поважаємо Do Not Track.
-- `data-exclude-search="true"` — query-рядок не відправляється (у ньому бувають ідентифікатори й тексти пошуку).
-- Якщо в адресах сторінок є ідентифікатори людей чи записів (`/c/8f3a…`, `/share/…`), не покладайтеся на автоматичний перегляд: `data-auto-track="false"` і `umami.track(props => ({ ...props, url: "/c/:id" }))` з шаблоном шляху.
-- **Не підключати** `recorder.js` (запис сесій і heatmap): він бачить текст на сторінці, а це заборонено правилами.
+`consent.js` — компонент бренду (`voronin.app.brand` v0.9.0+, `components/consent.js`, документація `docs/components/Consent.md`; для lol `data-voice="ty"`).
 
-CSP сервісу: `script-src https://stats.voronin.app` і `connect-src https://stats.voronin.app`.
+- До згоди **gtag.js не вантажиться зовсім**: Google не отримує нічого, навіть IP.
+- Після «Дозволити аналітику» `consent.js` сам вантажить GA4 (`ad_*` denied, `allow_google_signals: false`, `allow_ad_personalization_signals: false`). «Лише необхідні» видаляє `_ga`/`_ga_*`.
+- Відповідь — cookie `vo_consent` на `.voronin.app` на рік: одна на всі сайти. «Налаштування cookies» у футері (`[data-consent-open]`) відкриває банер знову.
 
-## Події
+## Перегляди й події
 
-```js
-umami.track("wizard-step", { step: "class" });
-umami.track("pdf-export");
-```
+- **Enhanced measurement у потоках вимкнено**, крім page views, і без «Page changes based on browser history events». Тож SPA **надсилає перегляди сама**, з шаблоном шляху замість ідентифікаторів: `/character/:id`, `/e/[id]`, `/s/:token` → без токена.
+- Query-рядок не надсилати (у ньому бувають тексти пошуку й ідентифікатори).
+- Події — `snake_case` з таблиці бренду; нова подія — рядок у тій таблиці в тому самому PR.
+- Ніколи: email, імена, `sub`, Telegram id, імена персонажів, назви записів і файлів, тексти, тексти пошуку.
+- Події надсилайте лише після згоди (API `VoConsent`, подія `vo:consent`); до згоди вони просто не йдуть.
 
-Або без JavaScript: `<button data-umami-event="pdf-export">`.
+## Налаштування property (робить власник)
 
-- Назва — `kebab-case`, англійською, з таблиці в analytics.md (нова подія — рядок у тій таблиці в тому самому PR).
-- Властивості — короткі ключі з переліку значень. Ніколи: email, імена, `sub`, Telegram id, імена персонажів, назви файлів, тексти, тексти пошуку.
+Google signals вимкнено; детальна геолокація й дані пристроїв вимкнені; зберігання подій 14 місяців (найближче до року з брифу); обмін даними з Google вимкнено.
 
-## SPA
+## Як дивитися
 
-Umami сам ловить `pushState`, тож перегляди SPA рахуються без коду. Якщо маршрут містить ідентифікатор — див. вище про шаблон шляху.
-
-## Як перевірити
-
-1. Відкрити сервіс у звичайному вікні (не з увімкненим Do Not Track).
-2. У Grafana «Аналітика» → «Зараз на сайті» стає 1, у «Останні події» — ваш перегляд.
-3. Подія — у таблиці «Події» і «Властивості подій».
-
-## Як це влаштовано
-
-- `stats-umami` (Umami 3.5) пише в схему `umami` бази `stats` спільного Postgres, як власник `stats` (міграції — на старті). Ззовні доступні лише `/script.js` і `/api/send`; UI й решта API Umami — лише всередині сервера.
-- `stats-janitor` на старті й щогодини: пароль адміна з секретів замість початкового, сайти з `STATS_UMAMI_SITES`, `SELECT` для `stats_app` лише на таблиці подій (не на користувачів, ключі, 2FA). Щодоби видаляє дані, старші за рік.
-- Grafana читає ці таблиці як `stats_app` (джерело `umami`).
+Grafana, дашборд «Аналітика» (через Google Analytics Data API, сервісний акаунт лише з правом Viewer) і сам GA. Цифри нижчі, ніж були в Umami: рахуються лише ті, хто погодився.

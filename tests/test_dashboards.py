@@ -39,7 +39,7 @@ def queries(board: dict, key: str) -> list[str]:
 
 
 def test_the_dashboards(boards):
-    assert set(boards) == {"overview", "vps", "projects", "analytics", "errors", "error"}
+    assert set(boards) == {"overview", "vps", "projects", "analytics", "errors"}
     assert boards["vps"]["refresh"] == "5s"
     for board in boards.values():
         assert board["editable"] is False
@@ -56,12 +56,21 @@ def test_panels_fit_and_query_our_sources(boards):
             if panel["type"] == "row":
                 continue
             uid = panel["datasource"]["uid"]
-            assert uid in {"vm", "statsdb"}, panel["title"]
+            assert uid in {"vm", "statsdb", "ga", "sentry"}, panel["title"]
             assert panel["targets"], panel["title"]
             for target in panel["targets"]:
                 assert target["datasource"]["uid"] == uid
-                query = target["expr"] if uid == "vm" else target["rawSql"]
-                assert query.strip(), panel["title"]
+                if uid == "vm":
+                    assert target["expr"].strip(), panel["title"]
+                elif uid == "statsdb":
+                    assert target["rawSql"].strip(), panel["title"]
+                elif uid == "ga":
+                    assert target["webPropertyId"] == "properties/566223264" and target["metrics"], panel["title"]
+                    assert target["mode"] in {"table", "time series", "realtime"}, panel["title"]
+                    if target["mode"] == "time series":
+                        assert target["timeDimension"] and target["timeDimension"] not in target["dimensions"]
+                else:
+                    assert target["queryType"] in {"issues", "events", "eventsStats", "statsV2"}, panel["title"]
 
 
 def test_brackets_balance(boards):
@@ -77,9 +86,7 @@ def test_sql_reads_only_granted_tables_and_respects_the_filters(boards):
             for schema, granted in GRANTED.items():
                 tables = set(re.findall(rf"\b{schema}\.(\w+)", raw))
                 assert tables <= granted, (name, tables - granted)
-            filters = {"analytics": "${website:singlequote}", "errors": "${project:singlequote}", "error": "${issue}"}
-            if name in filters:
-                assert filters[name] in raw, raw
+            assert name not in {"analytics", "errors"}, "analytics and errors read GA4 and Sentry now"
 
 
 def test_cadvisor_metrics_are_kept_by_the_scrape_filter(boards):
@@ -103,3 +110,16 @@ def test_janitor_grants_what_the_dashboards_read():
 def test_projects_row_repeats_per_slug(boards):
     rows = [p for p in boards["projects"]["panels"] if p["type"] == "row"]
     assert rows and rows[0]["repeat"] == "slug"
+
+
+def test_analytics_keeps_to_the_chosen_sites(boards):
+    for panel in boards["analytics"]["panels"]:
+        for target in panel.get("targets", []):
+            if target.get("mode") in {"table", "time series"}:
+                assert "$host" in str(target["dimensionFilter"]), panel["title"]
+
+
+def test_errors_keep_to_the_chosen_projects(boards):
+    for panel in boards["errors"]["panels"]:
+        for target in panel.get("targets", []):
+            assert target["projectIds"] == ["${project}"], panel["title"]
