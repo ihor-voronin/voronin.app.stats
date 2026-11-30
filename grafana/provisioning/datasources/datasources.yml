@@ -1,0 +1,13 @@
+apiVersion: 1
+datasources:
+  - name: VictoriaMetrics
+    uid: vm
+    type: prometheus
+    access: proxy
+    url: http://stats-vm:8428
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s # the scrape step: $__rate_interval follows it
+      httpMethod: POST
+      prometheusType: Prometheus

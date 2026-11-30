@@ -1,0 +1,64 @@
+# CI: every PR into main and every push to main.
+#
+#   checks       secrets encrypted (git-crypt), ruff, unit tests (dashboards, deploy rules), the
+#                deploy files parse (compose, Caddy, VictoriaMetrics scrape config), shellcheck;
+#   integration  the image: Grafana starts with our settings and provisions every dashboard.
+# On main, deploy.yml runs the deploy after a green CI.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: pip install uv && uv sync --frozen
+      - name: Secrets are encrypted
+        run: python scripts/check_secrets_encrypted.py
+      - name: Ruff
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Unit tests
+        run: uv run pytest
+      - name: Shellcheck
+        run: shellcheck janitor/stats-janitor.sh
+      - name: Deploy files parse
+        run: |
+          mkdir -p /tmp/deploy && cp deploy/compose.yml deploy/site.caddy /tmp/deploy/ && touch /tmp/deploy/database.env
+          STATS_GRAFANA_ADMIN_PASSWORD=x STATS_GRAFANA_SECRET_KEY=y docker compose -f /tmp/deploy/compose.yml config -q
+          printf '(status) {\n}\n' | cat - deploy/site.caddy > /tmp/deploy/Caddyfile # the edge defines (status)
+          docker run --rm -v /tmp/deploy/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2-alpine             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          vm=$(grep -oP 'victoriametrics/victoria-metrics:\S+' deploy/compose.yml)
+          docker run --rm -v "$PWD/deploy/scrape.yml:/etc/vm/scrape.yml:ro" "$vm"             -promscrape.config=/etc/vm/scrape.yml -promscrape.config.strictParse -dryRun
+
+  integration:
+    name: integration
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: pip install uv && uv sync --frozen
+      - name: Image
+        run: docker build --target runtime -t stats:local .
+      - name: Grafana provisions everything
+        run: uv run pytest -m integration -v
