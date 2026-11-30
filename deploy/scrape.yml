@@ -51,7 +51,7 @@ scrape_configs:
       - source_labels: [host]
         regex: "voronin\\.app"
         target_label: slug
-        replacement: home
+        replacement: voronin # the home page; `home` is home.voronin.app («Дім»)
 
   # PostgreSQL: sizes and connections per database (datname is the slug), its own state.
   - job_name: postgres
@@ -75,6 +75,8 @@ scrape_configs:
         labels: { slug: dndsheet }
       - targets: ["https://stats.voronin.app/healthz"]
         labels: { slug: stats }
+      - targets: ["https://home.voronin.app/healthz"]
+        labels: { slug: home }
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
