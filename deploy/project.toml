@@ -8,10 +8,7 @@ container = "stats-grafana" # the one whose health decides the deploy
 health_url = "https://stats.voronin.app/healthz" # Caddy: "ok", no Grafana version
 server = "deploy/secrets/server.toml"        # host, user, port
 ssh_key = "deploy/secrets/ssh/deploy_ed25519" # this project's own deploy key
-# Grafana keeps its SQLite on its own volume. stats-migrate (this image, janitor/stats-migrate.sh)
-# only resets the owner's search_path that GlitchTip needed (it left the stack on 2026-11-30).
-migrate = ["stats-migrate"]
-migrate_env = ["deploy/secrets/migrate.env"]
+# Grafana keeps its SQLite on its own volume; nothing here has a database schema to migrate.
 
 [files] # → /opt/stats/<name>, mode 600
 ".env" = "deploy/secrets/prod.env"             # compose interpolation: Grafana admin, OIDC client
