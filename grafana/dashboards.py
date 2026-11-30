@@ -495,6 +495,38 @@ def overview() -> Dashboard:
         12,
         7,
     )
+    d.add(
+        timeseries(
+            "Входи через id.voronin.app за сервісами",
+            [("sum by (service) (increase(id_sign_ins_total[1h]))", "{{service}}")],
+            min=0,
+            stack=True,
+            description="Скільки разів сервіс отримав токени входу за годину (id-bridge). «id» — акаунт і консоль.",
+        ),
+        8,
+        7,
+    )
+    d.add(
+        timeseries(
+            "Способи входу",
+            [("sum by (provider) (increase(id_idp_sign_ins_total[1h]))", "{{provider}}")],
+            min=0,
+            stack=True,
+            description="Входи, реєстрації й прив'язки за провайдером за годину.",
+        ),
+        8,
+        7,
+    )
+    d.add(
+        timeseries(
+            "Помилки входу",
+            [("sum by (provider, stage) (increase(id_sign_in_errors_total[1h]))", "{{provider}} · {{stage}}")],
+            min=0,
+            description="start — ZITADEL не зміг почати вхід через провайдера; idp — провайдер повернув помилку.",
+        ),
+        8,
+        7,
+    )
     return d
 
 
