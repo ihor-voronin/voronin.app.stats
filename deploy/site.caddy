@@ -24,6 +24,45 @@ Disallow: /
 " 200
 	}
 
+	# Health for the deploy and the probes, without Grafana's name and version in the body.
+	handle /healthz {
+		rewrite * /api/health
+		reverse_proxy stats-grafana:3000 {
+			@ok status 2xx
+			handle_response @ok {
+				respond "ok" 200
+			}
+			handle_response {
+				respond "unhealthy" 503
+			}
+		}
+	}
+	handle /api/health {
+		respond 404
+	}
+
+	# A failed sign-in (most often: an account without the admin role). Grafana sends it back
+	# to /login with a login_error cookie and shows its own login page, where «Sign in» goes to
+	# the same id.voronin.app session and fails again: a loop. Instead, the brand's 403 page
+	# (grafana/brand/denied.html) with «Увійти іншим обліковим записом» → /logout → id.voronin.app
+	# ends the session → /login → the sign-in form. Without the cookie /login is only Grafana's
+	# redirect to id.voronin.app, so nobody sees Grafana before signing in.
+	@login_denied {
+		path /login
+		header_regexp login_error Cookie (^|;\s*)login_error=
+	}
+	handle @login_denied {
+		header >Cache-Control "no-store"
+		header >Set-Cookie "login_error=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"
+		rewrite * /public/stats/denied.html
+		reverse_proxy stats-grafana:3000 {
+			@served status 200
+			handle_response @served {
+				copy_response 403
+			}
+		}
+	}
+
 	# Grafana's own metrics are off (grafana.ini); never expose them if that changes.
 	handle /metrics {
 		respond 404

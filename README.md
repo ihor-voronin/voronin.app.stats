@@ -27,6 +27,12 @@ tests/                   правила деплою, дашборди; -m integ
 
 Метрики кожного контейнера отримують мітку `slug`: частину назви до першого `-` (`dndsheet-app` → `dndsheet`, `id-zitadel` → `id`, `edge-caddy` → `edge`, `pg`, `kv`). Запити edge Caddy — за доменом (`<slug>.voronin.app`, `dnd.voronin.app` → `dndsheet`). Тому новий проєкт з'являється в «Проєктах» сам, щойно запуститься. У перевірку ззовні його додають рядком у `deploy/scrape.yml` (job `blackbox`).
 
+## Вхід
+
+- Без сесії: будь-яка адреса → `/login` → одразу id.voronin.app (Grafana лише перенаправляє, свого екрана не показує).
+- Обліковий запис без ролі `admin`: Grafana повертає на `/login` з cookie `login_error`, і edge Caddy віддає замість її сторінки брендовану 403 ([grafana/brand/denied.html](grafana/brand/denied.html), з `pages/voronin/403.html` бренду: `python grafana/brand/make_denied.py ../voronin.app.brand`). «Увійти іншим обліковим записом» → `/logout` → id.voronin.app завершує сесію → `/login` → форма входу.
+- `/healthz` (для деплою й перевірок) відповідає `ok` без назви й версії; `/api/health` Grafana назовні закритий.
+
 ## Команди
 
 ```bash

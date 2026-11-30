@@ -26,3 +26,4 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 # PromQL and Ukrainian descriptions read better unbroken.
 "grafana/dashboards.py" = ["E501"]
+"grafana/brand/make_denied.py" = ["E501"] # the page markup

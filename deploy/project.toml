@@ -5,7 +5,7 @@ image = "stats:local"
 compose = "deploy/compose.yml"
 site = "deploy/site.caddy"
 container = "stats-grafana" # the one whose health decides the deploy
-health_url = "https://stats.voronin.app/api/health"
+health_url = "https://stats.voronin.app/healthz" # Caddy: "ok", no Grafana version
 server = "deploy/secrets/server.toml"        # host, user, port
 ssh_key = "deploy/secrets/ssh/deploy_ed25519" # this project's own deploy key
 # No migrate step: Grafana keeps its SQLite on its own volume; Umami and GlitchTip (stages 3–4)
