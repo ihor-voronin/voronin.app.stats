@@ -15,7 +15,7 @@ COMPOSE = yaml.safe_load((ROOT / "deploy" / "compose.yml").read_text(encoding="u
 SERVICES = COMPOSE["services"]
 
 # docs/plan.md § Memory: the limits this stage asks of the platform, in MB.
-BUDGET_MB = 1216
+BUDGET_MB = 1600
 
 
 def mb(limit: str) -> int:

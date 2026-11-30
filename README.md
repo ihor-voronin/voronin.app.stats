@@ -2,9 +2,9 @@
 
 Закрита панель власника voronin.app: ресурси VPS у реальному часі (крок 5 с), споживання кожного проєкту, а далі — аналітика сайтів, помилки сервісів і сповіщення в Telegram. Вхід лише через id.voronin.app з роллю адміністратора.
 
-План з цифрами, бюджет пам'яті й етапи: **[docs/plan.md](docs/plan.md)**. Як підключити аналітику в сервісі: **[docs/analytics.md](docs/analytics.md)**.
+План з цифрами, бюджет пам'яті й етапи: **[docs/plan.md](docs/plan.md)**. Як підключити аналітику в сервісі: **[docs/analytics.md](docs/analytics.md)**; помилки (Sentry SDK): **[docs/errors.md](docs/errors.md)**.
 
-**Стан (2026-11-30):** працюють етап 2 (метрики, дашборди «Огляд», «VPS», «Проєкти») і етап 3 (Umami, дашборд «Аналітика»). Далі — помилки (GlitchTip), сповіщення, «Бекапи й платформа».
+**Стан (2026-11-30):** працюють етапи 2–4: метрики («Огляд», «VPS», «Проєкти»), Umami («Аналітика»), GlitchTip («Помилки», `/errors/`). Далі — сповіщення в Telegram і «Бекапи й платформа».
 
 ## Що де
 
@@ -14,7 +14,9 @@ grafana/dashboards.py    дашборди як код (збираються в �
 grafana/grafana.ini      вхід через id.voronin.app, без форми входу, без публічних дашбордів
 grafana/provisioning/    джерело даних VictoriaMetrics (uid vm), постачальник дашбордів
 janitor/stats-janitor.sh /opt/<slug>, healthcheck і перезапуски → textfile; налаштування Umami; видалення аналітики, старшої за рік
-scripts/umami_env.py     deploy/secrets/umami.env з migrate.env (власник stats) — після ротації пароля
+scripts/owner_envs.py    deploy/secrets/umami.env і glitchtip.env з migrate.env (власник stats) — після ротації пароля
+glitchtip/               start.sh (права, init, адмін, bootstrap) і bootstrap.py (організація, проєкти, ключі, scrubbing)
+janitor/stats-migrate.sh крок migrate деплою: схема glitchtip і search_path власника
 deploy/compose.yml       увесь стек; кожен контейнер з mem_limit і ротацією логів
 deploy/scrape.yml        що скрейпить VictoriaMetrics і як мітить slug
 deploy/blackbox.yml      перевірка сервісів ззовні

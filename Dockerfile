@@ -12,7 +12,8 @@ FROM grafana/grafana-oss:13.0.2 AS runtime
 USER root
 RUN apk add --no-cache jq postgresql18-client
 COPY janitor/stats-janitor.sh /usr/local/bin/stats-janitor
-RUN chmod 755 /usr/local/bin/stats-janitor
+COPY janitor/stats-migrate.sh /usr/local/bin/stats-migrate
+RUN chmod 755 /usr/local/bin/stats-janitor /usr/local/bin/stats-migrate
 COPY grafana/grafana.ini /etc/grafana/grafana.ini
 COPY grafana/provisioning /etc/grafana/provisioning
 COPY --from=dashboards /out /etc/grafana/dashboards

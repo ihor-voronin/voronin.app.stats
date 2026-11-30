@@ -61,10 +61,10 @@ def api(base: str, path: str):
 
 def test_dashboards_and_data_source_are_provisioned(grafana):
     uids = {d["uid"] for d in api(grafana, "/api/search?type=dash-db")}
-    assert {"overview", "vps", "projects", "analytics"} <= uids
+    assert {"overview", "vps", "projects", "analytics", "errors", "error"} <= uids
     sources = api(grafana, "/api/datasources")
     assert sorted((s["uid"], s["type"]) for s in sources) == [
-        ("umami", "grafana-postgresql-datasource"),
+        ("statsdb", "grafana-postgresql-datasource"),
         ("vm", "prometheus"),
     ]
 

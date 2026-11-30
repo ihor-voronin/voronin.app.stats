@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 DS = {"type": "prometheus", "uid": "vm"}
-# Umami's tables in PostgreSQL (schema umami), read as stats_app: grafana/provisioning/datasources.
-UMAMI = {"type": "grafana-postgresql-datasource", "uid": "umami"}
+# The database stats in PostgreSQL (schemas umami and glitchtip), read as stats_app:
+# grafana/provisioning/datasources.
+UMAMI = {"type": "grafana-postgresql-datasource", "uid": "statsdb"}
 
 # voronin.app.brand css/tokens.css (dark theme).
 OK, WARN, DANGER, ACCENT, MUTED = "#6fd39b", "#f2c46d", "#ff8f8a", "#6ad7e5", "#8e9ab0"
@@ -196,7 +197,7 @@ def sql(raw: str, fmt: str = "table", ref: str = "A") -> dict[str, Any]:
 
 
 def on_umami(panel: dict[str, Any], *queries: str, fmt: str = "table") -> dict[str, Any]:
-    """The same panel, reading Umami's tables with SQL instead of VictoriaMetrics."""
+    """The same panel, reading the database stats with SQL instead of VictoriaMetrics."""
     panel["datasource"] = UMAMI
     panel["targets"] = [sql(raw, fmt, chr(ord("A") + i)) for i, raw in enumerate(queries)]
     return panel
@@ -244,6 +245,9 @@ class Dashboard:
     time_from: str
     description: str
     variables: list[dict[str, Any]] = field(default_factory=list)
+    # "stats" puts it in every dashboard's link bar; a details page opened from another one gets
+    # "stats-details" instead (empty without its variable).
+    tags: tuple[str, ...] = ("stats",)
     panels: list[dict[str, Any]] = field(default_factory=list)
     _x: int = 0
     _y: int = 0
@@ -274,7 +278,7 @@ class Dashboard:
             "uid": self.uid,
             "title": self.title,
             "description": self.description,
-            "tags": ["stats"],
+            "tags": list(self.tags),
             "timezone": "browser",
             "editable": False,
             "graphTooltip": 1,
@@ -436,7 +440,17 @@ def overview() -> Dashboard:
             "SELECT count(DISTINCT session_id) FROM umami.website_event WHERE created_at > now() - interval '5 minutes'",
         ),
     ):
-        d.add(number(title, raw, description="Усі сайти з аналітикою; «сьогодні» — за Києвом."), 8, 4)
+        d.add(number(title, raw, description="Усі сайти з аналітикою; «сьогодні» — за Києвом."), 6, 4)
+    d.add(
+        number(
+            "Нові помилки за 24 год",
+            "SELECT count(*) FROM glitchtip.issue_events_issue WHERE NOT is_deleted AND first_seen > now() - interval '24 hours'",
+            thresholds=steps((None, OK), (1, DANGER)),
+            description="GlitchTip: помилки, яких раніше не було. Деталі — дашборд «Помилки».",
+        ),
+        6,
+        4,
+    )
     d.add(
         timeseries(
             "Запити за проєктами",
@@ -1136,7 +1150,253 @@ def analytics() -> Dashboard:
     return d
 
 
-DASHBOARDS = (overview, vps, projects, analytics)
+# --- Помилки ---------------------------------------------------------------------------------
+
+GT = "glitchtip"
+PROJECTS = "x.project_id::text IN (${project:singlequote})"
+LEVEL = "CASE i.level WHEN 5 THEN 'fatal' WHEN 4 THEN 'error' WHEN 3 THEN 'warning' WHEN 2 THEN 'info' ELSE 'debug' END"
+STATUS = "CASE i.status WHEN 0 THEN 'відкрита' WHEN 1 THEN 'вирішена' WHEN 2 THEN 'ігнорується' ELSE '—' END"
+ISSUES = (
+    f"FROM {GT}.issue_events_issue x JOIN {GT}.issue_events_issueindex i ON i.issue_id = x.id"
+    f" JOIN {GT}.projects_project p ON p.id = x.project_id"
+    f" LEFT JOIN {GT}.releases_release r ON r.id = i.last_release_id WHERE NOT x.is_deleted"
+)
+LEVEL_COLOURS = [
+    {
+        "type": "value",
+        "options": {
+            "fatal": {"color": DANGER, "index": 0},
+            "error": {"color": DANGER, "index": 1},
+            "warning": {"color": WARN, "index": 2},
+            "info": {"color": ACCENT, "index": 3},
+        },
+    }
+]
+
+
+def issue_links(panel: dict[str, Any], field: str = "Помилка") -> dict[str, Any]:
+    """The issue's title opens its details («Помилка») and GlitchTip's own page."""
+    panel["fieldConfig"]["overrides"] += [
+        {
+            "matcher": {"id": "byName", "options": field},
+            "properties": [
+                {
+                    "id": "links",
+                    "value": [
+                        {"title": "Деталі й стек", "url": "/d/error?var-issue=${__data.fields.ID}&${__url_time_range}"},
+                        {
+                            "title": "Відкрити в GlitchTip",
+                            "url": "/errors/voroninapp/issues/${__data.fields.ID}",
+                            "targetBlank": True,
+                        },
+                    ],
+                }
+            ],
+        },
+        {"matcher": {"id": "byName", "options": "ID"}, "properties": [{"id": "custom.hidden", "value": True}]},
+        {
+            "matcher": {"id": "byName", "options": "Рівень"},
+            "properties": [
+                {"id": "mappings", "value": LEVEL_COLOURS},
+                {"id": "custom.cellOptions", "value": {"type": "color-text"}},
+            ],
+        },
+    ]
+    return panel
+
+
+def errors() -> Dashboard:
+    d = Dashboard(
+        "errors",
+        "Помилки",
+        "1m",
+        "now-7d",
+        "GlitchTip: винятки бекендів і фронтендів із Sentry SDK, згруповані в помилки; персональні дані"
+        " вирізані до збереження. Зберігається 90 днів. Повний вигляд — /errors/ (GlitchTip).",
+        variables=[
+            {
+                "type": "query",
+                "name": "project",
+                "label": "Проєкт",
+                "datasource": UMAMI,
+                "query": f"SELECT slug AS __text, id::text AS __value FROM {GT}.projects_project WHERE NOT is_deleted ORDER BY slug",
+                "definition": "GlitchTip projects",
+                "refresh": 1,
+                "multi": True,
+                "includeAll": True,
+                "current": {"text": ["All"], "value": ["$__all"]},
+            }
+        ],
+    )
+    d.add(
+        number(
+            "Нові за 24 год",
+            f"SELECT count(*) {ISSUES} AND {PROJECTS} AND x.first_seen > now() - interval '24 hours'",
+            thresholds=steps((None, OK), (1, DANGER)),
+            description="Помилки, яких раніше не було. Сповіщення в Telegram — на кожну нову (етап 5).",
+        ),
+        6,
+        4,
+    )
+    d.add(
+        number(
+            "Відкриті",
+            f"SELECT count(*) {ISSUES} AND {PROJECTS} AND i.status = 0",
+            thresholds=steps((None, OK), (1, WARN)),
+        ),
+        6,
+        4,
+    )
+    d.add(
+        number(
+            "Подій за 24 год",
+            f"SELECT coalesce(sum(s.count), 0) FROM {GT}.projects_issueeventprojecthourlystatistic s"
+            " WHERE s.project_id::text IN (${project:singlequote}) AND s.date > now() - interval '24 hours'",
+            thresholds=steps((None, ACCENT)),
+        ),
+        6,
+        4,
+    )
+    d.add(
+        number(
+            "Проєктів з помилками за 24 год",
+            f"SELECT count(DISTINCT x.project_id) {ISSUES} AND {PROJECTS} AND i.last_seen > now() - interval '24 hours'",
+            thresholds=steps((None, OK), (1, WARN)),
+        ),
+        6,
+        4,
+    )
+    series = timeseries("Події помилок за проєктами", [], min=0, fill=20, stack=True)
+    series["interval"] = "1h"
+    d.add(
+        on_umami(
+            series,
+            "SELECT $__timeGroupAlias(s.date, $__interval, 0), p.slug AS metric, sum(s.count) AS value"
+            f" FROM {GT}.projects_issueeventprojecthourlystatistic s JOIN {GT}.projects_project p ON p.id = s.project_id"
+            " WHERE $__timeFilter(s.date) AND s.project_id::text IN (${project:singlequote}) GROUP BY 1, 2 ORDER BY 1",
+            fmt="time_series",
+        ),
+        24,
+        7,
+    )
+    d.add(
+        issue_links(
+            table(
+                "Помилки, що траплялися за період",
+                'SELECT x.id AS "ID", p.slug AS "Проєкт", x.title AS "Помилка", x.culprit AS "Де",'
+                f' {LEVEL} AS "Рівень", i.count AS "Подій", x.first_seen AS "Вперше", i.last_seen AS "Востаннє",'
+                f' r.version AS "Реліз", {STATUS} AS "Статус" {ISSUES} AND {PROJECTS} AND $__timeFilter(i.last_seen)'
+                " ORDER BY i.last_seen DESC LIMIT 200",
+                count_field="Подій",
+                description="Назва веде до деталей зі стеком і до сторінки помилки в GlitchTip.",
+            )
+        ),
+        24,
+        12,
+    )
+    d.add(
+        issue_links(
+            table(
+                "Нові за період",
+                'SELECT x.id AS "ID", p.slug AS "Проєкт", x.title AS "Помилка", x.first_seen AS "Вперше",'
+                f' {LEVEL} AS "Рівень", i.count AS "Подій", r.version AS "Реліз" {ISSUES} AND {PROJECTS}'
+                " AND $__timeFilter(x.first_seen) ORDER BY x.first_seen DESC LIMIT 50",
+                count_field="Подій",
+            )
+        ),
+        14,
+        9,
+    )
+    d.add(
+        table(
+            "За релізами",
+            'SELECT coalesce(r.version, \'—\') AS "Реліз", count(*) AS "Помилок", sum(i.count) AS "Подій"'
+            f" {ISSUES} AND {PROJECTS} AND $__timeFilter(i.last_seen) GROUP BY 1 ORDER BY 2 DESC LIMIT 20",
+            count_field="Помилок",
+        ),
+        10,
+        9,
+    )
+    return d
+
+
+def error_detail() -> Dashboard:
+    d = Dashboard(
+        "error",
+        "Помилка",
+        "1m",
+        "now-7d",
+        "Одна помилка GlitchTip: що, де, коли, останні події і стек останньої. Відкривається з «Помилки».",
+        tags=("stats-details",),
+        variables=[
+            {
+                "type": "textbox",
+                "name": "issue",
+                "label": "ID помилки",
+                "query": "0",
+                "current": {"text": "0", "value": "0"},
+            }
+        ],
+    )
+    one = "x.id = '${issue}'::bigint"
+    d.add(
+        issue_links(
+            table(
+                "Помилка",
+                'SELECT x.id AS "ID", p.slug AS "Проєкт", x.title AS "Помилка", x.culprit AS "Де",'
+                f' {LEVEL} AS "Рівень", i.count AS "Подій", x.first_seen AS "Вперше", i.last_seen AS "Востаннє",'
+                f' r.version AS "Реліз", {STATUS} AS "Статус" {ISSUES} AND {one}',
+            )
+        ),
+        24,
+        4,
+    )
+    series = timeseries("Події", [], min=0, fill=30)
+    series["interval"] = "1h"
+    d.add(
+        on_umami(
+            series,
+            'SELECT $__timeGroupAlias(e.timestamp, $__interval, 0), count(*) AS "Події"'
+            f" FROM {GT}.issue_events_issueevent e WHERE e.issue_id = '${{issue}}'::bigint AND $__timeFilter(e.timestamp)"
+            " GROUP BY 1 ORDER BY 1",
+            fmt="time_series",
+        ),
+        24,
+        6,
+    )
+    last = (
+        f"(SELECT e.data FROM {GT}.issue_events_issueevent e WHERE e.issue_id = '${{issue}}'::bigint"
+        " ORDER BY e.timestamp DESC LIMIT 1)"
+    )
+    d.add(
+        table(
+            "Стек останньої події (найглибший виклик угорі)",
+            'SELECT f.n AS "#", f.frame->>\'filename\' AS "Файл", f.frame->>\'lineno\' AS "Рядок",'
+            " f.frame->>'function' AS \"Функція\", f.frame->>'context_line' AS \"Код\","
+            " CASE WHEN (f.frame->>'in_app')::boolean THEN 'так' ELSE '' END AS \"Наш код\""
+            f" FROM jsonb_array_elements({last}->'exception'->'values'->-1->'stacktrace'->'frames')"
+            " WITH ORDINALITY AS f(frame, n) ORDER BY f.n DESC",
+            description="Дані вже без персональних полів: GlitchTip вирізає їх до збереження.",
+        ),
+        24,
+        10,
+    )
+    d.add(
+        table(
+            "Останні 30 подій",
+            'SELECT e.timestamp AS "Час", r.version AS "Реліз", e.data->>\'environment\' AS "Середовище",'
+            " coalesce(e.data->'exception'->'values'->-1->>'value', e.title) AS \"Повідомлення\","
+            " e.tags->>'browser' AS \"Браузер\", e.tags->>'os' AS \"Система\", e.tags->>'url' AS \"Адреса\""
+            f" FROM {GT}.issue_events_issueevent e LEFT JOIN {GT}.releases_release r ON r.id = e.release_id"
+            " WHERE e.issue_id = '${issue}'::bigint AND $__timeFilter(e.timestamp) ORDER BY e.timestamp DESC LIMIT 30",
+        ),
+        24,
+        9,
+    )
+    return d
+
+
+DASHBOARDS = (overview, vps, projects, analytics, errors, error_detail)
 
 
 def build(out: Path) -> list[Path]:

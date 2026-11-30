@@ -18,8 +18,14 @@ dashboards = importlib.util.module_from_spec(spec)
 sys.modules["dashboards"] = dashboards  # dataclasses look their module up
 spec.loader.exec_module(dashboards)
 
-# Umami's tables Grafana may read: stats-janitor grants SELECT on exactly these to stats_app.
-GRANTED = {"website", "website_event", "session", "event_data", "session_data"}
+# The tables Grafana may read: stats-janitor grants SELECT on exactly these to stats_app.
+GRANTED = {
+    "umami": {"website", "website_event", "session", "event_data", "session_data"},
+    "glitchtip": {
+        "issue_events_issue", "issue_events_issueindex", "issue_events_issueevent", "projects_project",
+        "releases_release", "projects_issueeventprojecthourlystatistic",
+    },
+}  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -33,11 +39,11 @@ def queries(board: dict, key: str) -> list[str]:
 
 
 def test_the_dashboards(boards):
-    assert set(boards) == {"overview", "vps", "projects", "analytics"}
+    assert set(boards) == {"overview", "vps", "projects", "analytics", "errors", "error"}
     assert boards["vps"]["refresh"] == "5s"
     for board in boards.values():
         assert board["editable"] is False
-        assert "stats" in board["tags"]
+        assert board["tags"] in (["stats"], ["stats-details"])
 
 
 def test_panels_fit_and_query_our_sources(boards):
@@ -50,7 +56,7 @@ def test_panels_fit_and_query_our_sources(boards):
             if panel["type"] == "row":
                 continue
             uid = panel["datasource"]["uid"]
-            assert uid in {"vm", "umami"}, panel["title"]
+            assert uid in {"vm", "statsdb"}, panel["title"]
             assert panel["targets"], panel["title"]
             for target in panel["targets"]:
                 assert target["datasource"]["uid"] == uid
@@ -65,13 +71,15 @@ def test_brackets_balance(boards):
                 assert query.count(open_) == query.count(close), query
 
 
-def test_sql_reads_only_granted_tables_and_respects_the_site_filter(boards):
+def test_sql_reads_only_granted_tables_and_respects_the_filters(boards):
     for name, board in boards.items():
         for raw in queries(board, "rawSql"):
-            tables = set(re.findall(r"umami\.(\w+)", raw))
-            assert tables <= GRANTED, (name, tables - GRANTED)
-            if name == "analytics":
-                assert "${website:singlequote}" in raw, raw
+            for schema, granted in GRANTED.items():
+                tables = set(re.findall(rf"\b{schema}\.(\w+)", raw))
+                assert tables <= granted, (name, tables - granted)
+            filters = {"analytics": "${website:singlequote}", "errors": "${project:singlequote}", "error": "${issue}"}
+            if name in filters:
+                assert filters[name] in raw, raw
 
 
 def test_cadvisor_metrics_are_kept_by_the_scrape_filter(boards):
@@ -86,8 +94,10 @@ def test_cadvisor_metrics_are_kept_by_the_scrape_filter(boards):
 
 def test_janitor_grants_what_the_dashboards_read():
     janitor = (ROOT / "janitor" / "stats-janitor.sh").read_text(encoding="utf-8")
-    grant = re.search(r"GRANT SELECT ON (.*?) TO stats_app", janitor, re.S).group(1)
-    assert set(re.findall(r"umami\.(\w+)", grant)) == GRANTED
+    grants = re.findall(r"GRANT SELECT ON (.*?) TO stats_app", janitor, re.S)
+    for schema, granted in GRANTED.items():
+        named = {t for grant in grants for t in re.findall(rf"\b{schema}\.(\w+)", grant)}
+        assert named == granted, schema
 
 
 def test_projects_row_repeats_per_slug(boards):
