@@ -73,7 +73,7 @@ scrape_configs:
         labels: { slug: id }
       - targets: ["https://dnd.voronin.app/healthz"]
         labels: { slug: dndsheet }
-      - targets: ["https://stats.voronin.app/api/health"]
+      - targets: ["https://stats.voronin.app/healthz"]
         labels: { slug: stats }
     relabel_configs:
       - source_labels: [__address__]

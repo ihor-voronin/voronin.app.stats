@@ -90,3 +90,23 @@ def test_site_is_closed_to_search_engines():
 def test_site_uses_the_edge_status_pages():
     site = (ROOT / "deploy" / "site.caddy").read_text(encoding="utf-8")
     assert "import status stats" in site
+
+
+def test_nobody_sees_grafana_before_signing_in():
+    site = (ROOT / "deploy" / "site.caddy").read_text(encoding="utf-8")
+    # A failed sign-in gets the brand's 403 page instead of Grafana's login page (no loop).
+    assert "header_regexp login_error Cookie" in site
+    assert "rewrite * /public/stats/denied.html" in site and "copy_response 403" in site
+    # Health without Grafana's name and version; Grafana's own health endpoint closed.
+    assert "handle /healthz" in site and "handle /api/health" in site
+    project = tomllib.loads((ROOT / "deploy" / "project.toml").read_text(encoding="utf-8"))
+    assert project["health_url"].endswith("/healthz")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "grafana/brand/denied.html /usr/share/grafana/public/stats/denied.html" in dockerfile
+
+
+def test_denied_page():
+    page = (ROOT / "grafana" / "brand" / "denied.html").read_text(encoding="utf-8")
+    assert 'href="/logout"' in page  # → id.voronin.app end_session → /login → another account
+    assert 'name="robots" content="noindex' in page
+    assert "Grafana" not in page

@@ -20,4 +20,6 @@ COPY --from=dashboards /out /etc/grafana/dashboards
 COPY grafana/brand/icon-192.png /usr/share/grafana/public/img/fav32.png
 COPY grafana/brand/apple-touch-icon.png /usr/share/grafana/public/img/apple-touch-icon.png
 COPY grafana/brand/iv-app-icon.svg /usr/share/grafana/public/img/grafana_icon.svg
+# A sign-in without the admin role gets this page, not Grafana's login (deploy/site.caddy).
+COPY grafana/brand/denied.html /usr/share/grafana/public/stats/denied.html
 USER grafana
