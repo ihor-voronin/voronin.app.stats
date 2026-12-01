@@ -11,7 +11,7 @@
 | voronin.app | `G-LSRFLNR8EX` | перегляди, `project_open` {slug} |
 | dnd.voronin.app | `G-R4FJXTZ27P` | перегляди (довідник і SPA, шаблони шляхів), `wizard_step` {step}, `character_create`, `pdf_export`, `share_create`, `kb_search` (без тексту) |
 | homebrew.voronin.app | `G-GPPV5V3XB1` | перегляди (шаблони шляхів), `entry_create` {kind}, `entry_publish` {kind}, `library_add` |
-| lol.voronin.app | `G-4ZB8NMPYG0` | лише головна |
+| lol.voronin.app | `G-4ZB8NMPYG0` | перегляди всіх сторінок (з 2026-12-01 сторінки публічні й індексуються): `/`, `/pairs`, `/pair/<a>-<b>`, `/player/<slug>` (лише ники), `/fame`, `/match/:id` (шаблон); подій немає |
 | id.voronin.app, «Дім», media | — | без клієнтської аналітики; id має серверні лічильники (`/metrics`, «Огляд») |
 
 ## Підключення: лише через банер згоди
