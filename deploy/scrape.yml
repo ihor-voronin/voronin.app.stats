@@ -62,7 +62,7 @@ scrape_configs:
         labels: { instance: pg }
 
   # Every service from outside (add a project here when it goes live: voronin.app, homebrew,
-  # lol, media are not yet), through the public name: up, status, latency, TLS expiry.
+  # media are not yet), through the public name: up, status, latency, TLS expiry.
   - job_name: blackbox
     scrape_interval: 30s
     scrape_timeout: 15s
@@ -77,6 +77,8 @@ scrape_configs:
         labels: { slug: stats }
       - targets: ["https://home.voronin.app/healthz"]
         labels: { slug: home }
+      - targets: ["https://lol.voronin.app/healthz"]
+        labels: { slug: lol }
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
